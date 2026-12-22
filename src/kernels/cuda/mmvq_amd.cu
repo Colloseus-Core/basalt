@@ -157,6 +157,59 @@ bool launch_shape(const void* w, const void* x, float* y, int n_in, int n_out, i
     return true;
 }
 
+// ---- BF16 rows on f32 activations: four rows a wave, a lane 32 values of each
+struct BfRows {
+    const float* x; const uint16_t* w0; const uint16_t* w1; float* y0; float* y1;
+    int64_t ldx, ldy0, ldy1;
+    int n0, n1;
+};
+template <int TT>
+__global__ void __launch_bounds__(64 * WAVES) mmvf_amd_kernel(const BfRows a, int t0) {
+    constexpr int M = 4;
+    const int id = threadIdx.x, lane = id & 63, r0 = ((int) blockIdx.x * WAVES + (id >> 6)) * M, n = a.n0 + a.n1;
+    const int turn = id >> 6;   // a row spans half the memory channels: the waves of a block do not start on the same half
+    const uint4* wr[M];
+#pragma unroll
+    for (int m = 0; m < M; ++m) {
+        const int r = min(r0 + ((m + turn) & (M - 1)), n - 1);
+        wr[m] = reinterpret_cast<const uint4*>(r < a.n0 ? a.w0 + (size_t) r * 2048 : a.w1 + (size_t) (r - a.n0) * 2048) + lane * 4;
+    }
+    uint4 w[M][4];
+    float4 x[TT][8];
+#pragma unroll
+    for (int m = 0; m < M; ++m)
+#pragma unroll
+        for (int i = 0; i < 4; ++i) w[m][i] = wr[m][i];
+#pragma unroll
+    for (int t = 0; t < TT; ++t)
+#pragma unroll
+        for (int i = 0; i < 8; ++i) x[t][i] = reinterpret_cast<const float4*>(a.x + (size_t) (t0 + t) * a.ldx)[lane * 8 + i];
+    const auto lo = [](uint32_t v) { return __uint_as_float(v << 16); };
+    const auto hi = [](uint32_t v) { return __uint_as_float(v & 0xffff0000u); };
+#pragma unroll
+    for (int t = 0; t < TT; ++t) {
+        float v[M];
+#pragma unroll
+        for (int m = 0; m < M; ++m) {
+            float s = 0.0f;
+#pragma unroll
+            for (int i = 0; i < 4; ++i) {
+                const uint4 q = w[m][i];
+                const float4 p = x[t][2 * i], r = x[t][2 * i + 1];
+                s = fmaf(lo(q.x), p.x, s); s = fmaf(hi(q.x), p.y, s); s = fmaf(lo(q.y), p.z, s); s = fmaf(hi(q.y), p.w, s);
+                s = fmaf(lo(q.z), r.x, s); s = fmaf(hi(q.z), r.y, s); s = fmaf(lo(q.w), r.z, s); s = fmaf(hi(q.w), r.w, s);
+            }
+            v[m] = s;
+        }
+        wave_sum<64, M>(v, lane);
+        const int r = r0 + (((lane >> 4) + turn) & (M - 1));
+        if ((lane & 15) == 0 && r < n) {
+            if (r < a.n0) a.y0[(size_t) (t0 + t) * a.ldy0 + r] = v[0];
+            else a.y1[(size_t) (t0 + t) * a.ldy1 + (r - a.n0)] = v[0];
+        }
+    }
+}
+
 // ---- the grouped experts: hidden 2048, ff 512, [gate | up | down] rows
 constexpr int EH = 2048, EF = 512, GU_WAVES = 8;
 
@@ -257,6 +310,25 @@ bool mmvq_amd(int type, const void* w, const void* x, float* y, int n_in, int n_
     if (type == 8 && ncols == 1 && n_in != 512) return false;   // the portable kernel is faster there
     if (type == 8) return launch_shape<8>(w, x, y, n_in, n_out, ncols, (cudaStream_t) stream);
     return false;
+}
+
+bool mmvf_amd(const float* x, int64_t ldx, const uint16_t* w0, float* y0, int64_t ldy0, int n0, const uint16_t* w1, float* y1,
+              int64_t ldy1, int n1, int64_t n_in, int n_tok, void* stream) {
+    if (!mmvq_amd_on() || n_in != 2048 || n0 < 1 || n1 < 0 || n0 + n1 > 16384 || n_tok < 1 || (n_tok > 4 && n0 + n1 < 128) || (ldx & 3) != 0 || ((uintptr_t) x & 15) != 0 ||
+        ((uintptr_t) w0 & 15) != 0 || (n1 > 0 && ((uintptr_t) w1 & 15) != 0))
+        return false;
+    const BfRows a{x, w0, n1 > 0 ? w1 : w0, y0, y1, ldx, ldy0, ldy1, n0, n1};
+    const unsigned g = (unsigned) ((n0 + n1 + 4 * WAVES - 1) / (4 * WAVES));
+    const cudaStream_t s = (cudaStream_t) stream;
+    for (int t = 0; t < n_tok;) {
+        const int k = std::min(4, n_tok - t);
+        if (k == 4) mmvf_amd_kernel<4><<<g, 64 * WAVES, 0, s>>>(a, t);
+        else if (k == 3) mmvf_amd_kernel<3><<<g, 64 * WAVES, 0, s>>>(a, t);
+        else if (k == 2) mmvf_amd_kernel<2><<<g, 64 * WAVES, 0, s>>>(a, t);
+        else mmvf_amd_kernel<1><<<g, 64 * WAVES, 0, s>>>(a, t);
+        t += k;
+    }
+    return true;
 }
 
 bool experts_amd_supported(const NativeExpertLayout& L) {

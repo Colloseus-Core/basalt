@@ -1,6 +1,7 @@
 // tests/hip/mmvq_test.cu - mmvq_amd.cu against the portable kernels: the largest difference of any output, in rms of the
 // output, on random matrices of the model's shapes, and the time of each.
 #include "../../src/kernels/cuda/mmvq_amd.hpp"
+#include "basalt/kernels/bf16_gemv.hpp"
 #include "basalt/kernels/native_mmvq.hpp"
 
 #include <cuda_runtime.h>
@@ -76,6 +77,21 @@ int dense(int type, int n_in, int n_out, int T) {
     cudaFree(W); cudaFree(x); cudaFree(a); cudaFree(b);
     return bad;
 }
+int bf16(int n0, int n1, int T) {
+    std::normal_distribution<float> nd;
+    std::vector<uint16_t> w((size_t) (n0 + n1) * 2048);
+    for (auto& v : w) { const float f = nd(rng); uint32_t u; std::memcpy(&u, &f, 4); v = (uint16_t) (u >> 16); }
+    std::vector<float> xh((size_t) T * 2048);
+    for (float& v : xh) v = nd(rng);
+    uint16_t* W = dev(w); float* x = dev(xh);
+    const size_t n = (size_t) (n0 + n1) * T;
+    float *a = zeros(n), *b = zeros(n);
+    const auto run = [&](float* y) { return [=] { bf16_gemv_fp32_mmvf_pair(x, 2048, W, y, n0, n0, W + (size_t) n0 * 2048, y + (size_t) n0 * T, n1, n1, 2048, T, S0); }; };
+    mmvq_amd_set(false); const double t0 = us(run(a));
+    mmvq_amd_set(true); const double t1 = us(run(b));
+    char nm[96]; std::snprintf(nm, sizeof nm, "BF16 2048 x (%d + %d), %d token(s)", n0, n1, T);
+    return report(nm, diff(a, b, n), 1e-5, t0, t1);
+}
 int experts(int T, int distinct) {
     const auto L = native_expert_layout(145, 145, 2048, 512);
     std::vector<uint8_t> w(L.bytes * 64);
@@ -107,6 +123,7 @@ int main() {
     int bad = 0;
     for (int T : {1, 4}) bad += dense(145, 2048, 8192, T) + dense(145, 2048, 4096, T) + dense(8, 2048, 512, T) + dense(8, 4096, 2048, T) + dense(8, 512, 2048, T) + dense(8, 2048, 32, T);
     bad += dense(145, 2048, 8192, 7) + dense(8, 2048, 512, 2) + dense(8, 2048, 8192, 3);
+    bad += bf16(256, 1, 1) + bf16(256, 1, 3) + bf16(256, 1, 4) + bf16(33, 5, 6);
     bad += experts(1, 8) + experts(2, 13) + experts(4, 20);
     std::printf(bad ? "%d FAILED\n" : "all ok\n", bad);
     return bad != 0;

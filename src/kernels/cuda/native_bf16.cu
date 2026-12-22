@@ -1,3 +1,6 @@
+#if defined(BASALT_HIP)
+#include "mmvq_amd.hpp"
+#endif
 #include "basalt/kernels/nv_asm.hpp"
 #include "basalt/kernels/bf16_gemv.hpp"
 #include "basalt/kernels/bf16_bits.hpp"
@@ -535,6 +538,9 @@ bool mmvf_xs(const float* x, int64_t ldx, const uint16_t* w0, float* y0, int64_t
 
 void bf16_gemv_fp32_mmvf_multi(const float* x, int64_t ldx, const uint16_t* w, float* y, int64_t ldy,
                                int64_t n_in, int64_t n_out, int n_tok, void* stream) {
+#if defined(BASALT_HIP)
+    if (n_out > 0 && n_out <= 16384 && x && w && y && mmvf_amd(x, ldx, w, y, ldy, (int) n_out, nullptr, nullptr, 0, 0, n_in, n_tok, stream)) return;
+#endif
     if (n_out > 0 && n_out <= std::numeric_limits<int>::max() &&
         mmvf_xs(x, ldx, w, y, ldy, (int) n_out, w, y, ldy, 0, n_in, n_tok, (cudaStream_t) stream))
         return;
@@ -592,6 +598,9 @@ void bf16_gemv_fp32_mmvf_multi(const float* x, int64_t ldx, const uint16_t* w, f
 
 void bf16_gemv_fp32_mmvf(const float* x, const uint16_t* w, float* y,
                          int64_t n_in, int64_t n_out, void* stream) {
+#if defined(BASALT_HIP)
+    if (n_out > 0 && n_out <= 16384 && x && w && y && mmvf_amd(x, n_in, w, y, n_out, (int) n_out, nullptr, nullptr, 0, 0, n_in, 1, stream)) return;
+#endif
     if (n_in <= 0 || (n_in & 1) != 0 || n_in > std::numeric_limits<int>::max() ||
         n_out <= 0 || n_out > std::numeric_limits<int>::max())
         throw std::invalid_argument("bf16_gemv_fp32_mmvf: require positive even n_in and positive n_out <= INT_MAX");
@@ -636,6 +645,10 @@ void bf16_gemv_fp32_mmvf_cols(const float* x, const uint16_t* w, float* y, int64
 void bf16_gemv_fp32_mmvf_pair(const float* x, int64_t ldx, const uint16_t* w0, float* y0, int64_t ldy0, int64_t n0,
                               const uint16_t* w1, float* y1, int64_t ldy1, int64_t n1, int64_t n_in, int n_tok,
                               void* stream) {
+#if defined(BASALT_HIP)
+    if (n0 > 0 && n1 > 0 && n0 + n1 <= 16384 && x && w0 && w1 && y0 && y1 &&
+        mmvf_amd(x, ldx, w0, y0, ldy0, (int) n0, w1, y1, ldy1, (int) n1, n_in, n_tok, stream)) return;
+#endif
     if (n_tok < 1 || n_in <= 0 || (n_in & 1) != 0 || n0 < 1 || n1 < 1 || n0 + n1 > std::numeric_limits<int>::max() ||
         (ldx & 1) != 0 || !x || !w0 || !w1 || !y0 || !y1 || (reinterpret_cast<uintptr_t>(x) & 7u) != 0 ||
         (reinterpret_cast<uintptr_t>(w0) & 3u) != 0 || (reinterpret_cast<uintptr_t>(w1) & 3u) != 0)
