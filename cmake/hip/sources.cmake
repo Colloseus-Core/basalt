@@ -13,6 +13,7 @@ set(HIP_KERNELS
   src/kernels/cuda/fp8_gemm.cu
   src/kernels/cuda/gdn_commit.cu
   src/kernels/cuda/gdn_prompt.cu
+  src/kernels/cuda/gdn_amd.cu
   src/kernels/cuda/gdn_window.cu
   src/kernels/cuda/gqa_attn.cu
   src/kernels/cuda/head_topk.cu

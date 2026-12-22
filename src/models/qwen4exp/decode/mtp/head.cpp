@@ -28,8 +28,13 @@ bool draft_proxy(int head_type, int64_t n_in) {
 }
 }  // namespace
 
+#if defined(BASALT_HIP)
+constexpr int kQ4HeadDefault = 3;   // the whole head is a 770 us read on the MI50, its 2-bit screen a quarter of it
+#else
+constexpr int kQ4HeadDefault = 0;
+#endif
 int MtpDrafter::q4_mode() const {
-    if (q4_mode_ < 0) const_cast<MtpDrafter*>(this)->q4_mode_ = (int) exp_flag("mtp_q4head", 0);
+    if (q4_mode_ < 0) const_cast<MtpDrafter*>(this)->q4_mode_ = (int) exp_flag("mtp_q4head", kQ4HeadDefault);
     return q4_mode_;
 }
 
@@ -39,7 +44,7 @@ static uint64_t q4_row_bytes(int64_t n_in) { return (uint64_t) (n_in / 32) * 18;
 uint64_t MtpDrafter::bind_bytes(const MtpFiles& files, int64_t n_embd, int max_t, const NativeHead::Form& head, int64_t n_vocab) {
     const int head_type = head.type;
     uint64_t bytes = (uint64_t) max_t * (uint64_t) n_vocab * sizeof(float);   // the draft logits
-    const int q4_mode = (int) exp_flag("mtp_q4head", 0);
+    const int q4_mode = (int) exp_flag("mtp_q4head", kQ4HeadDefault);
     const bool q4 = head_type == GGML_Q8_0 && q4_mode > 0;
     if (q4 && q4_mode == 2) return bytes + (uint64_t) n_vocab * q4_row_bytes(n_embd);
     if (q4 && q4_mode == 3 && basalt::kernels::q80_screen_supported((int) n_embd))

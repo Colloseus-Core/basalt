@@ -1,3 +1,6 @@
+#if defined(BASALT_HIP)
+#include "../../../../kernels/cuda/gdn_amd.hpp"
+#endif
 #include "basalt/core/amd_paths.hpp"
 #include "common.hpp"
 #include "record.hpp"
@@ -160,7 +163,12 @@ bool Verifier::WindowRecorder::gdn(int64_t l, const LayerView& v, bool read_q8, 
         out_proj();
         goto gdn_done;
     }
-    if (gdnf_fork && gdnf == 3) gdnf_z_side();
+    bool amd_rec = false;   // z on this stream, then the recurrence and its norm in one launch
+#if defined(BASALT_HIP)
+    static const bool amd_gdn = basalt::core::exp_flag("amd_gdn", 1) != 0;
+    amd_rec = amd_gdn && gdnf && !v_.batch_rec_ && N == 2048 && n <= 8;
+#endif
+    if (gdnf_fork && gdnf == 3 && !amd_rec) gdnf_z_side();
     dense_proj(1, wqkv->native_type, wqkv->native_data, v_.xq_, qkv, (int) N, (int) C, n, cs);
     stamp(l, 2);
     if (gdnf) {
@@ -171,6 +179,17 @@ bool Verifier::WindowRecorder::gdn(int64_t l, const LayerView& v, bool read_q8, 
         ra.gamma = (const float*) wnm->data; ra.h = hb; ra.gate = gate; ra.beta = beta; ra.yq = v_.xq_;
         ra.C = (int) C; ra.n_embd = (int) N; ra.h_k = (int) HK; ra.h_v = (int) HV; ra.eps = EPS; ra.gate_act = gate_act;
         ra.early_trigger = pdl;   // PDL2: the out projection stages its weights
+#if defined(BASALT_HIP)
+        if (amd_rec) {
+            if (!kernels::gdn_rec_amd_supported(ra, n)) { err = "verify: gdn_rec_amd refuses the window"; return false; }
+            dense_proj(2, wg->native_type, wg->native_data, v_.xq_, v_.z_, (int) N, (int) ZV, n, cs);
+            for (int i = 3; i <= 5; ++i) stamp(l, i);
+            kernels::gdn_rec_amd(ra, n, cs);
+            stamp(l, 6);
+            out_proj();
+            goto gdn_done;
+        }
+#endif
         if (gdnf_fork && n <= kernels::kSegMaxT) {   // the split kernel takes at most kSegMaxT rows
             if (gdnf == 2) gdnf_z_side();
             ra.o = v_.y_;
