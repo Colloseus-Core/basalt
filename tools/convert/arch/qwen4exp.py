@@ -42,7 +42,7 @@ class Qwen4Exp(Arch):
     # the vision encoder reads the projector's matrices as BF16/F32, llama.cpp writes them as F16 (pack_vision)
     vision_projector_types = True
     # the PLE table comes from the `gguf` section, never the dense pool
-    not_in_dense = frozenset({"per_layer_token_embd.weight"})
+    not_in_dense = frozenset({"per_layer_token_embd.weight", "per_layer_token_embd.weight.scale"})
     sampling_kv = {"general.sampling.temp": 1.0, "general.sampling.top_p": 0.95, "general.sampling.top_k": 20}
 
     def native(self, name, type_name):
@@ -54,6 +54,8 @@ class Qwen4Exp(Arch):
         keeps them apart as Flash-Next's GGUFs did: each half is the rows of the merged tensor, a view of the same bytes.
         A GGUF that carries the model's next-n (MTP) layers as its last blocks has them left out first (drop_nextn)."""
         kv = self.drop_nextn(model, kv)
+        self.plain_shapes(model)
+        self.fp8_ngram(model)
         S = int(kv.get("qwen4exp.ssm.state_size", 0))
         k_heads, v_heads = int(kv.get("qwen4exp.ssm.group_count", 0)), int(kv.get("qwen4exp.ssm.time_step_rank", 0))
         lowrank, hc = int(kv.get("qwen4exp.hyper_connection.low_rank", 0)), int(kv.get("qwen4exp.hyper_connection.count", 0))
@@ -81,6 +83,31 @@ class Qwen4Exp(Arch):
                 at += n
         model.where.clear()
         model.where.update(where)
+
+    @staticmethod
+    def plain_shapes(model):
+        """A writer that always stores four dimensions pads them with 1s; ggml_n_dims drops those, and so does the pack."""
+        for name, (g, t, p) in list(model.where.items()):
+            shape = list(t.shape)
+            while len(shape) > 1 and shape[-1] == 1:
+                shape.pop()
+            if shape != list(t.shape):
+                model.where[name] = (g, dataclasses.replace(t, shape=shape), p)
+
+    @staticmethod
+    def fp8_ngram(model):
+        """An n-gram table stored as E4M3 codes (type 43) beside `per_layer_token_embd.scale` keeps its bytes: the pack's
+        F8_E4M3 (type 44), its FP32 scale as `per_layer_token_embd.weight.scale`."""
+        from model_sections import ConvertError
+        table, scale = "per_layer_token_embd.weight", "per_layer_token_embd.scale"
+        if table not in model.where or model.where[table][1].type_id != 43:
+            return
+        if scale not in model.where or model.where[scale][1].type_name != "F32" or model.where[scale][1].elements != 1:
+            raise ConvertError(f"{table} is FP8 (type 43) but {scale}, one F32, is not beside it")
+        g, t, p = model.where[table]
+        model.where[table] = (g, dataclasses.replace(t, type_id=44, type_name="F8_E4M3"), p)
+        g, t, p = model.where.pop(scale)
+        model.where[table + ".scale"] = (g, dataclasses.replace(t, name=table + ".scale"), p)
 
     @staticmethod
     def drop_nextn(model, kv):

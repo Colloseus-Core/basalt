@@ -40,6 +40,8 @@ template<> struct Fmt<21> { static constexpr int qk = 256, ipb = 8, step = 2;
     __device__ static float dot(const void* v, const block_q8_1* y, int kbx, int iqs) { return vec_dot_iq3_s_q8_1(v, y, kbx, iqs); } };
 template<> struct Fmt<23> { static constexpr int qk = 256, ipb = 8, step = 4;
     __device__ static float dot(const void* v, const block_q8_1* y, int kbx, int iqs) { return vec_dot_iq4_xs_q8_1(v, y, kbx, iqs); } };
+template<> struct Fmt<145> { static constexpr int qk = 256, ipb = 8, step = 4;
+    __device__ static float dot(const void* v, const block_q8_1* y, int kbx, int iqs) { return vec_dot_mifp4_q8_1(v, y, kbx, iqs); } };
 template<> struct Fmt<22> { static constexpr int qk = 256, ipb = 8, step = 2;
     __device__ static float dot(const void* v, const block_q8_1* y, int kbx, int iqs) { return vec_dot_iq2_s_q8_1(v, y, kbx, iqs); } };
 template<> struct Fmt<29> { static constexpr int qk = 256, ipb = 8, step = 1;
@@ -92,9 +94,9 @@ __device__ __forceinline__ void tail_scale(float (&s)[NC], float sc) {
 
 // The formats of each role, one list each so a type cannot be in one switch and missing from another.  Every
 // entry is a kernel template for each CUDA architecture of the build, hence two lists rather than one.
-#define GU_FMTS(X) X(16) X(17) X(18) X(19) X(21) X(22) X(23) X(29) X(42) X(10) X(11) X(12) X(13) X(14) X(6) X(8) X(39) X(40) X(46)
-#define D_FMTS(X) X(10) X(11) X(12) X(13) X(14) X(16) X(17) X(18) X(19) X(20) X(21) X(22) X(23) X(29) X(42) X(7) X(6) X(8) X(39) X(40) X(46)
-#define MMVQ_FMTS(X) X(16) X(17) X(18) X(19) X(20) X(21) X(22) X(23) X(29) X(42) X(10) X(11) X(12) X(13) X(7) X(6) X(8) X(39) X(40) X(46)
+#define GU_FMTS(X) X(16) X(17) X(18) X(19) X(21) X(22) X(23) X(145) X(29) X(42) X(10) X(11) X(12) X(13) X(14) X(6) X(8) X(39) X(40) X(46)
+#define D_FMTS(X) X(10) X(11) X(12) X(13) X(14) X(16) X(17) X(18) X(19) X(20) X(21) X(22) X(23) X(145) X(29) X(42) X(7) X(6) X(8) X(39) X(40) X(46)
+#define MMVQ_FMTS(X) X(16) X(17) X(18) X(19) X(20) X(21) X(22) X(23) X(145) X(29) X(42) X(10) X(11) X(12) X(13) X(7) X(6) X(8) X(39) X(40) X(46)
 
 __device__ __forceinline__ float warp_sum(float v) {
 #pragma unroll
@@ -477,6 +479,29 @@ template<> struct Split<23> {   // IQ4_XS
             sumi = ggml_cuda_dp4a(r.v[j].y, u1, sumi);
         }
         sumi *= r.ls - 32;
+        const float d = r.dw * __low2float(bq8_1[iqs / 4].ds);
+        return d * sumi;
+    }
+};
+template<> inline constexpr bool kSplit<145> = true;
+template<> struct Split<145> {   // miFP4 v2
+    struct W { int2 v[4]; float dw; };
+    template<bool STAGE_GRID = false>
+    __device__ static W load(const void* __restrict__ vbq, int kbx, int iqs, const uint32_t* __restrict__ = nullptr) {
+        const block_mifp4v2* bq4 = (const block_mifp4v2*) vbq + kbx;
+        W r;
+#pragma unroll
+        for (int j = 0; j < 4; ++j) r.v[j] = get_int_from_table_16(get_int_b4(bq4->qs, iqs + j), kvalues_iq4nl);
+        r.dw = mifp4_scale(bq4->e[iqs / 4]);
+        return r;
+    }
+    __device__ static float apply(const W& r, const block_q8_1* __restrict__ bq8_1, int iqs) {
+        int sumi = 0;
+#pragma unroll
+        for (int j = 0; j < 4; ++j) {
+            sumi = ggml_cuda_dp4a(r.v[j].x, get_int_b4(bq8_1[iqs / 4].qs, j + 0), sumi);
+            sumi = ggml_cuda_dp4a(r.v[j].y, get_int_b4(bq8_1[iqs / 4].qs, j + 4), sumi);
+        }
         const float d = r.dw * __low2float(bq8_1[iqs / 4].ds);
         return d * sumi;
     }

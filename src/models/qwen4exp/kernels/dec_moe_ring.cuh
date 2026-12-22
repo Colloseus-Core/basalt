@@ -269,6 +269,7 @@ __device__ __forceinline__ void dm_mix_rows(int type, const void* w, int rows, i
         case 13: dm_mix_rows_t<13>((const uint8_t*) w, (size_t) (n_in / 256) * sizeof(block_q5_K), rows, n_in, x, xs, nt, out, ld, gw, nw, lane); break;
         case 14: dm_mix_rows_t<14>((const uint8_t*) w, (size_t) (n_in / 256) * sizeof(block_q6_K), rows, n_in, x, xs, nt, out, ld, gw, nw, lane); break;
         case 23: dm_mix_rows_t<23>((const uint8_t*) w, (size_t) (n_in / 256) * sizeof(block_iq4_xs), rows, n_in, x, xs, nt, out, ld, gw, nw, lane); break;
+        case 145: dm_mix_rows_t<145>((const uint8_t*) w, (size_t) (n_in / 256) * sizeof(block_mifp4v2), rows, n_in, x, xs, nt, out, ld, gw, nw, lane); break;
         default: break;
     }
 }
@@ -307,6 +308,7 @@ __device__ __forceinline__ void dm_mix_rows_m(int type, const void* w, int rows,
         case 13: dm_mix_rows_m_t<13>((const uint8_t*) w, (size_t) (n_in / 256) * sizeof(block_q5_K), rows, n_in, x, xs, nt, out, ld, sp); break;
         case 14: dm_mix_rows_m_t<14>((const uint8_t*) w, (size_t) (n_in / 256) * sizeof(block_q6_K), rows, n_in, x, xs, nt, out, ld, sp); break;
         case 23: dm_mix_rows_m_t<23>((const uint8_t*) w, (size_t) (n_in / 256) * sizeof(block_iq4_xs), rows, n_in, x, xs, nt, out, ld, sp); break;
+        case 145: dm_mix_rows_m_t<145>((const uint8_t*) w, (size_t) (n_in / 256) * sizeof(block_mifp4v2), rows, n_in, x, xs, nt, out, ld, sp); break;
         default: break;
     }
 }

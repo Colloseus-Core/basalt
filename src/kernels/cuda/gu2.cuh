@@ -291,7 +291,7 @@ template<> struct Fmt2<42> {   // Q2_0: 18-byte blocks of 64 values, two calls a
 
 template<int TY>
 __device__ __forceinline__ const uint32_t* stage_grid(uint32_t* s, int tid) {
-    if constexpr (TY == 42 || TY == 23) {   // Q2_0 and IQ4_XS: no grid to stage
+    if constexpr (TY == 42 || TY == 23 || TY == 145) {   // Q2_0, IQ4_XS and miFP4: no grid to stage
         return s;
     } else if constexpr (TY == 21) {
         for (int i = tid; i < 512; i += 256) s[i] = iq3s_grid[i];

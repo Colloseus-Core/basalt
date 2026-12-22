@@ -73,7 +73,8 @@ int main(int argc, char** argv) {
     if (a3b_kq) {   // the pairs of Unsloth's Qwen4-35B-A3B Q4_K_M / Q4_K_XL / UD-IQ4_XS / Q6_K / Q8_0 files
         fmt[0] = {12, 13}; fmt[1] = {23, 13}; fmt[2] = {12, 14}; fmt[3] = {13, 14}; fmt[4] = {14, 14}; fmt[5] = {8, 8};
         fmt[6] = {23, 12}; fmt[7] = {12, 12}; fmt[8] = {14, 12}; fmt[9] = {13, 12};
-        auto_layers = {0, 1, 2, 3, 4, 5, 6, 7, 8, 9}; stress_n = 0;
+        fmt[10] = {145, 145};   // miFP4 v2
+        auto_layers = {0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10}; stress_n = 0;
         // Q4_K down requires n_ff % 256 == 0, so 2560 x 640 must be refused on both CUDA0 and peer/glue gates
         for (int gt : {23, 12, 14, 13}) {
             if (K::dec_moe_formats_ok(gt, 12, 2560, 640, -1, true) ||

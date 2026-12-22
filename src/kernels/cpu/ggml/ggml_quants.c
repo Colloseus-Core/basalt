@@ -1371,6 +1371,30 @@ void dequantize_row_iq4_xs(const block_iq4_xs * GGML_RESTRICT x, float * GGML_RE
     }
 }
 
+float ggml_mifp4_scale(uint8_t e) {
+    static const uint32_t frac[4] = {0x3f800000u, 0x3f9837f0u, 0x3fb504f3u, 0x3fd744fdu};   // 2^(0, 1/4, 1/2, 3/4)
+    const uint32_t c = e & 0x7fu;
+    if (c == 0) return 0.0f;
+    const uint32_t bits = (frac[c & 3] + (((c >> 2) - 24u) << 23)) | ((uint32_t) (e & 0x80u) << 24);
+    float f;
+    memcpy(&f, &bits, sizeof f);
+    return f;
+}
+
+void dequantize_row_mifp4v2(const block_mifp4v2 * GGML_RESTRICT x, float * GGML_RESTRICT y, int64_t k) {
+    assert(k % QK_K == 0);
+    for (int64_t i = 0; i < k / QK_K; i++) {
+        for (int ib = 0; ib < QK_K/32; ++ib, y += 32) {
+            const uint8_t * qs = x[i].qs + 16 * ib;
+            const float d = ggml_mifp4_scale(x[i].e[ib]);
+            for (int j = 0; j < 16; ++j) {
+                y[j+ 0] = d * kvalues_iq4nl[qs[j] & 0xf];
+                y[j+16] = d * kvalues_iq4nl[qs[j] >>  4];
+            }
+        }
+    }
+}
+
 //===================================== Q8_K ==============================================
 
 void quantize_row_q8_K_ref(const float * GGML_RESTRICT x, block_q8_K * GGML_RESTRICT y, int64_t k) {
@@ -1701,6 +1725,7 @@ static const struct ggml_type_traits type_traits[GGML_TYPE_COUNT] = {
     TYPE(GGML_TYPE_IQ3_S, "iq3_s", QK_K, block_iq3_s, dequantize_row_iq3_s, NULL),
     TYPE(GGML_TYPE_IQ2_S, "iq2_s", QK_K, block_iq2_s, dequantize_row_iq2_s, NULL),
     TYPE(GGML_TYPE_IQ4_XS, "iq4_xs", QK_K, block_iq4_xs, dequantize_row_iq4_xs, NULL),
+    TYPE(GGML_TYPE_MIFP4V2, "mifp4v2", QK_K, block_mifp4v2, dequantize_row_mifp4v2, NULL),
     TYPE(GGML_TYPE_IQ1_S, "iq1_s", QK_K, block_iq1_s, dequantize_row_iq1_s, NULL),
     TYPE(GGML_TYPE_IQ1_M, "iq1_m", QK_K, block_iq1_m, dequantize_row_iq1_m, NULL),
     TYPE(GGML_TYPE_MXFP4, "mxfp4", QK_MXFP4, block_mxfp4, dequantize_row_mxfp4, quantize_row_mxfp4_ref),

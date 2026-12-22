@@ -475,6 +475,11 @@ std::vector<uint8_t> synthetic_blob(const cpu::NativeFmt& f, int seed) {
         for (size_t o = 0; o < bytes; ++o) dst[o] = (uint8_t) byte(rng);
         if (type == GGML_TYPE_IQ1_M) return;   // its scale is packed in with its codes, not an fp16 at the head
         const size_t bs = ggml_type_size((ggml_type) type);
+        if (type == GGML_TYPE_MIFP4V2) {   // a scale byte per 32 values: either sign, 2^-8 to 2^-4, now and then 0
+            for (size_t o = 0; o < bytes; o += bs)
+                for (int i = 0; i < 8; ++i) dst[o + i] = byte(rng) < 4 ? 0 : (uint8_t) ((byte(rng) & 0x80) | (64 + (byte(rng) & 15)));
+            return;
+        }
         for (size_t o = 0; o + bs <= bytes; o += bs) std::memcpy(dst + o, &scale_bits, 2);   // the block's fp16 scale
     };
     fill(blob.data(), f.up_off, f.gu_type, FF, H, f.gu_row, (uint16_t) 0x2C00);

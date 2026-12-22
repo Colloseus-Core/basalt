@@ -3,6 +3,7 @@
 #pragma once
 
 #include "basalt/kernels/dp4a.hpp"
+#include "basalt/kernels/mifp4_scale.hpp"
 #include "basalt/kernels/mxfp4_scale.hpp"
 #include "basalt/kernels/packed_byte.hpp"
 #include "basalt/log.hpp"
@@ -354,6 +355,21 @@ __device__ __forceinline__ float vec_dot_iq4_xs_q8_1(const void* __restrict__ vb
     const int ls = ((bq4->scales_l[iqs / 8] >> (iqs & 0x04)) & 0x0F) | (((bq4->scales_h >> (iqs / 2)) & 0x03) << 4);
     sumi *= ls - 32;
     const float d = __half2float(bq4->d) * __low2float(bq8_1[iqs / 4].ds);
+    return d * sumi;
+}
+
+// miFP4 v2: IQ4_XS's codes and calls, one scale byte per 32 values in place of the block scale and 6-bit steps.
+__device__ __forceinline__ float vec_dot_mifp4_q8_1(const void* __restrict__ vbq, const block_q8_1* __restrict__ bq8_1,
+                                                    const int& kbx, const int& iqs) {
+    const block_mifp4v2* bq4 = (const block_mifp4v2*) vbq + kbx;
+    int sumi = 0;
+#pragma unroll
+    for (int j = 0; j < 4; ++j) {
+        const int2 v = get_int_from_table_16(get_int_b4(bq4->qs, iqs + j), kvalues_iq4nl);
+        sumi = ggml_cuda_dp4a(v.x, get_int_b4(bq8_1[iqs / 4].qs, j + 0), sumi);
+        sumi = ggml_cuda_dp4a(v.y, get_int_b4(bq8_1[iqs / 4].qs, j + 4), sumi);
+    }
+    const float d = mifp4_scale(bq4->e[iqs / 4]) * __low2float(bq8_1[iqs / 4].ds);
     return d * sumi;
 }
 

@@ -163,7 +163,21 @@ void exl3_ring_dequant_row(const uint8_t* row, int k, const float* bias160, floa
 }
 
 // ---------------------------------------------------------------------------------------------------
-enum class PleFormat { IQ4_NL, Q5_0, Q5_1, Q8_0, BF16, EXL3 };
+enum class PleFormat { IQ4_NL, Q5_0, Q5_1, Q8_0, BF16, EXL3, F8 };
+
+namespace {
+// The 256 E4M3 codes as floats (no infinities; 0x7f and 0xff are NaN in the format and read as 0 here: a table holds none)
+struct E4m3Values {
+    float v[256];
+    E4m3Values() {
+        for (int c = 0; c < 256; ++c) {
+            const int e = (c >> 3) & 15, m = c & 7;
+            const float a = e == 0 ? std::ldexp((float) m, -9) : (e == 15 && m == 7) ? 0.0f : std::ldexp((float) (8 + m), e - 10);
+            v[c] = (c & 0x80) ? -a : a;
+        }
+    }
+};
+}  // namespace
 
 struct PleTable::Impl {
     GgufFile* file = nullptr;
@@ -204,6 +218,7 @@ struct PleTable::Impl {
     int hd = PLE_HEAD_DIM;            // values per row: the table's own (n_embd / 16)
     // EXL3 rows: bits per value and each head's bias
     int exl3_k = 0;
+    float f8_scale = 1.0f;            // F8 rows: the table's one scale
     PleConsts consts{};
     std::vector<float> head_bias;
     const float* bias_of(uint32_t row) const {
@@ -218,6 +233,11 @@ struct PleTable::Impl {
             if (index >= n_rows) std::memset(out160, 0, (size_t) hd * sizeof(float));
             else exl3_ring_dequant_row(row, exl3_k, bias_of(index), out160, hd);
             break;
+        case PleFormat::F8: {
+            static const E4m3Values e4m3;
+            for (int j = 0; j < hd; ++j) out160[j] = e4m3.v[row[j]] * f8_scale;
+            break;
+        }
         case PleFormat::Q5_0:
             for (int b = 0; b < hd / 32; ++b) basalt::dequantize_q5_0(row + (size_t) b * 22, out160 + b * 32);
             break;
@@ -253,6 +273,7 @@ bool parse_ple_format(const TensorInfo& t, int hd, PleFormat& fmt, int& exl3_k, 
     else if (std::strcmp(t.type_name(), "Q5_1") == 0) fmt = PleFormat::Q5_1;
     else if (std::strcmp(t.type_name(), "Q8_0") == 0) fmt = PleFormat::Q8_0;
     else if (std::strcmp(t.type_name(), "BF16") == 0) fmt = PleFormat::BF16;
+    else if (std::strcmp(t.type_name(), "F8_E4M3") == 0) fmt = PleFormat::F8;
     else if (t.type > (uint32_t) PLE_EXL3_TYPE_BASE && t.type <= (uint32_t) PLE_EXL3_TYPE_BASE + 8) {
         fmt = PleFormat::EXL3;
         exl3_k = (int) t.type - PLE_EXL3_TYPE_BASE;
@@ -264,6 +285,7 @@ bool parse_ple_format(const TensorInfo& t, int hd, PleFormat& fmt, int& exl3_k, 
          : fmt == PleFormat::Q5_0 ? (uint32_t) (hd / 32) * 22
          : fmt == PleFormat::Q5_1 ? (uint32_t) (hd / 32) * 24
          : fmt == PleFormat::BF16 ? (uint32_t) hd * 2
+         : fmt == PleFormat::F8   ? (uint32_t) hd
                                   : (uint32_t) (hd / 32) * 18;
     return rb > 0;
 }
@@ -317,9 +339,24 @@ bool PleTable::open(const std::string& gguf_path, std::string& err, const PleIoO
     const int hd = impl_->hd;
     // IQ4_NL, Q5_0, Q5_1, Q8_0, BF16 or EXL3 rows
     if (!parse_ple_format(*t, hd, impl_->fmt, impl_->exl3_k, impl_->rb)) {
-        err = std::string("per_layer_token_embd.weight is ") + t->type_name() + ", not IQ4_NL, Q5_0, Q5_1, Q8_0, BF16 or EXL3R_<K>";
+        err = std::string("per_layer_token_embd.weight is ") + t->type_name() + ", not IQ4_NL, Q5_0, Q5_1, Q8_0, BF16, F8_E4M3 or EXL3R_<K>";
         close();
         return false;
+    }
+    if (impl_->fmt == PleFormat::F8) {
+        const TensorInfo* s = impl_->file->find("per_layer_token_embd.weight.scale");
+        const uint64_t payload = impl_->file->file_size() - impl_->file->data_start();
+        if (s == nullptr || s->type != 0 || s->elements() != 1 || payload < 4 || s->offset > payload - 4) {
+            err = "per_layer_token_embd.weight.scale (one F32, the F8_E4M3 table's scale) is not in " + gguf_path;
+            close();
+            return false;
+        }
+        std::memcpy(&impl_->f8_scale, impl_->file->tensor_data(*s), 4);
+        if (!std::isfinite(impl_->f8_scale) || impl_->f8_scale <= 0.0f) {
+            err = "per_layer_token_embd.weight.scale is not a positive number";
+            close();
+            return false;
+        }
     }
     if (impl_->fmt == PleFormat::EXL3) {
         // each head's bias is its own small tensor beside the table
@@ -485,6 +522,7 @@ void PleTable::close() {
     impl_->hd = PLE_HEAD_DIM;
     impl_->fmt = PleFormat::IQ4_NL;
     impl_->exl3_k = 0;
+    impl_->f8_scale = 1.0f;
     impl_->head_bias.clear();
 }
 
@@ -495,7 +533,7 @@ const char* PleTable::format() const {
     return impl_->fmt == PleFormat::EXL3 ? ggml_type_name((uint32_t) (PLE_EXL3_TYPE_BASE + impl_->exl3_k))
          : impl_->fmt == PleFormat::Q8_0 ? "Q8_0" : impl_->fmt == PleFormat::Q5_0 ? "Q5_0"
            : impl_->fmt == PleFormat::Q5_1 ? "Q5_1"
-           : impl_->fmt == PleFormat::BF16 ? "BF16" : "IQ4_NL";
+           : impl_->fmt == PleFormat::BF16 ? "BF16" : impl_->fmt == PleFormat::F8 ? "F8_E4M3" : "IQ4_NL";
 }
 PleIo PleTable::mode() const { return impl_->mode; }
 

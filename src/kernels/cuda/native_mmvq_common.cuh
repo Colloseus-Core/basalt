@@ -28,6 +28,7 @@
 
 #pragma once
 
+#include "basalt/kernels/mifp4_scale.hpp"
 #include "basalt/kernels/native_mmvq.hpp"
 
 #include <cuda_fp16.h>
@@ -128,14 +129,6 @@ static_assert(sizeof(Q50Block) == 22 && alignof(Q50Block) == 2 &&
               offsetof(Q50Block, qh) == 2 && offsetof(Q50Block, qs) == 6);
 static_assert(sizeof(Q80Block) == 34 && alignof(Q80Block) == 2 && offsetof(Q80Block, qs) == 2);
 static_assert(sizeof(IQ4NLBlock) == 18 && alignof(IQ4NLBlock) == 2 && offsetof(IQ4NLBlock, qs) == 2);
-
-/// A miFP4 scale: sign, then a 7-bit code c in quarter octaves, 2^(c / 4 - 24); code 0 is zero.
-__device__ __forceinline__ float mifp4_scale(uint8_t e) {
-    const unsigned c = e & 0x7fu;
-    if (c == 0u) return 0.0f;
-    const unsigned f = (c & 2u) ? ((c & 1u) ? 0x3fd744fdu : 0x3fb504f3u) : ((c & 1u) ? 0x3f9837f0u : 0x3f800000u);
-    return __uint_as_float((f + (((c >> 2) - 24u) << 23)) | ((unsigned) (e & 0x80u) << 24));
-}
 
 __device__ __forceinline__ float warp_sum(float x) {
 #pragma unroll

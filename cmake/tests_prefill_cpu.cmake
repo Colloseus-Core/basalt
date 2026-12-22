@@ -238,6 +238,10 @@ if(BUILD_TESTING)
   # activation its own quantizer makes, so this pair's spread is how far the tier's choice can move a window.
   basalt_gpu_test(NAME native_expert_parity_glm5next COMMAND native_expert_parity --synthetic "iq1_s/iq3_xxs@4096:2048#c10")
   set_tests_properties(native_expert_parity_glm5next PROPERTIES TIMEOUT 300)
+  # miFP4 v2 (type 145) at Qwen4-35B-A3B's expert widths and at 2560 x 768 (n_ff in whole 256-value blocks)
+  basalt_gpu_test(NAME native_expert_parity_mifp4v2 COMMAND native_expert_parity --synthetic
+                  mifp4v2/mifp4v2@2048:512 mifp4v2/mifp4v2@2560:768 mifp4v2/q8_0@2560:640)
+  set_tests_properties(native_expert_parity_mifp4v2 PROPERTIES TIMEOUT 120)
   foreach(_pair q6_K/q8_0 q2_K/q8_0 q3_K/q8_0)
     string(REPLACE "/" "_" _name "${_pair}")
     basalt_cpu_test(NAME native_expert_parity_cpu_${_name} COMMAND native_expert_parity --cpu-synthetic ${_pair})

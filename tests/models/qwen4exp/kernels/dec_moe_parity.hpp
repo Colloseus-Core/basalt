@@ -131,6 +131,11 @@ inline std::vector<uint8_t> mxfp8_blobs(const K::NativeExpertLayout& L, int nx, 
 // down): random bytes, then finite small fp16 block scales (the first two halves of a Q4_K / Q5_K / Q5_1 block, the
 // first half of the others; IQ3_S / IQ4_XS keep d in the block's first two bytes)
 inline void kq_fix_scales(uint8_t* p, size_t bytes, int type, std::mt19937& rng) {
+    if (type == 145) {   // miFP4 v2: a scale byte per 32 values, either sign, 2^-12 to 2^-4
+        for (size_t o = 0; o + 136 <= bytes; o += 136)
+            for (int i = 0; i < 8; ++i) p[o + i] = (uint8_t) ((rng() & 0x80u) | (48u + rng() % 32u));
+        return;
+    }
     const size_t bs = type == 12 ? 144 : type == 13 ? 176 : type == 14 ? 210 : type == 7 ? 24 : type == 6 ? 22
                     : type == 16 ? 66 : type == 22 ? 82 : type == 18 ? 98 : type == 21 ? 110 : type == 23 ? 136 : 34;
     std::uniform_int_distribution<int> ex(2, 5), man(0, 1023);

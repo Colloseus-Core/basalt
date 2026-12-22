@@ -128,7 +128,7 @@ struct DmMixLayer {
     DecRecArgs rec;
 };
 /// Whether the peer's mixer item covers a native weight type.
-inline bool dec_moe_mix_type_ok(int t) { return t == 12 || t == 13 || t == 14 || t == 23; }
+inline bool dec_moe_mix_type_ok(int t) { return t == 12 || t == 13 || t == 14 || t == 23 || t == 145; }
 
 /// The peer card's window: one persistent kernel serves `steps` rings.
 struct DmPeerArgs {

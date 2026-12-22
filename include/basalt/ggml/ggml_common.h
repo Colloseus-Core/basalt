@@ -397,6 +397,14 @@ typedef struct {
 } block_iq4_xs;
 static_assert(sizeof(block_iq4_xs) == sizeof(ggml_half) + sizeof(uint16_t) + QK_K/64 + QK_K/2, "wrong iq4_xs block size/padding");
 
+// miFP4 v2: a scale byte per 32 values (sign, then 7 bits c: 2^(c / 4 - 24), 0 for c = 0), and 4-bit indices into
+// kvalues_iq4nl laid out as IQ4_XS's
+typedef struct {
+    uint8_t e[QK_K/32];
+    uint8_t qs[QK_K/2];
+} block_mifp4v2;
+static_assert(sizeof(block_mifp4v2) == QK_K/32 + QK_K/2, "wrong mifp4v2 block size/padding");
+
 #endif // GGML_COMMON_DECL
 
 #endif // GGML_COMMON_DECL

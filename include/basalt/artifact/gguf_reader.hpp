@@ -108,6 +108,8 @@ inline const char* ggml_type_name(uint32_t t) {
         return "NVFP4_PLANES";
     case 46:
         return "MXFP8";
+    case 145:   // miFP4 v2 (block_mifp4v2 in ggml_common.h)
+        return "MIFP4V2";
     // EXL3 mul1 experts (kernels/cpu/exl3_cpu.hpp): 160 + 2 K
     case 162:
         return "EXL3_1";
@@ -264,6 +266,7 @@ inline bool block_geometry(uint32_t t, int& elems, int& bytes) {
         bytes = 82;
         return true;
     case 23:
+    case 145:   // miFP4 v2
         elems = 256;
         bytes = 136;
         return true;

@@ -2,6 +2,7 @@
 //
 // Arithmetic transcribed from ggml/src/ggml-quants.c at the pinned llama.cpp (MIT License, Copyright (c) 2023-2026
 // The ggml authors): dequantize_row_q2_0/q4_0/q5_0/q8_0/q3_K/q4_K/q5_K/q6_K/iq4_nl/iq4_xs.
+#include "basalt/kernels/mifp4_scale.hpp"
 #include "basalt/kernels/dequant_bf16.hpp"
 #include "basalt/kernels/iq_kernels.hpp"
 #include "basalt/kernels/packed_byte.hpp"
@@ -164,6 +165,15 @@ __device__ __forceinline__ void group32(const uint8_t* row_blocks, int gi_in_row
             put(out, j, dl * (float) kv_iq4nl[qs[j] & 0xf]);
             put(out, j + 16, dl * (float) kv_iq4nl[qs[j] >> 4]);
         }
+    } else if constexpr (TYPE == 145) {                            // miFP4 v2: e[8] qs[128]
+        const uint8_t* b = row_blocks + (size_t) (gi_in_row / 8) * 136;
+        const int ib = gi_in_row % 8;
+        const float dl = mifp4_scale(b[ib]);
+        const uint8_t* qs = b + 8 + 16 * ib;
+        for (int j = 0; j < 16; ++j) {
+            put(out, j, dl * (float) kv_iq4nl[qs[j] & 0xf]);
+            put(out, j + 16, dl * (float) kv_iq4nl[qs[j] >> 4]);
+        }
     }
 }
 
@@ -200,7 +210,7 @@ bool geometry(int type, int& block_elems, int& block_bytes) {
     case 12: block_elems = 256; block_bytes = 144; return true;
     case 13: block_elems = 256; block_bytes = 176; return true;
     case 14: block_elems = 256; block_bytes = 210; return true;
-    case 23: block_elems = 256; block_bytes = 136; return true;
+    case 23: case 145: block_elems = 256; block_bytes = 136; return true;
     case 42: block_elems = 64; block_bytes = 18; return true;
     default: return false;
     }
@@ -234,6 +244,7 @@ const bool vec = (reinterpret_cast<uintptr_t>(out) & 15) == 0;
     case 14: DEQUANT_CASE(14);
     case 20: DEQUANT_CASE(20);
     case 23: DEQUANT_CASE(23);
+    case 145: DEQUANT_CASE(145);
     case 42: DEQUANT_CASE(42);
     }
 #undef DEQUANT_CASE

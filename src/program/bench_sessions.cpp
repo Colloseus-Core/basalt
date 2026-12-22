@@ -487,6 +487,7 @@ void bench_kld(const Options& o, const std::string& work, const std::string& eng
                     qa.push_back(a);
                 }
             }
+            if (!o.spec.empty()) set_arg(qa, "--spec", o.spec);   // the user's --spec wins (0: a pack without a drafter)
             const std::string rows = (fs::path(work) / "rows.tsv").string();
             basalt::platform::remove_file(rows);
             set_arg(qa, "--ppl-base", o.kld_base);
