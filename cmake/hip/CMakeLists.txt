@@ -18,7 +18,7 @@ file(CONFIGURE OUTPUT ${CMAKE_BINARY_DIR}/generated/basalt_version.h CONTENT "#d
 file(CONFIGURE OUTPUT ${CMAKE_BINARY_DIR}/generated/builtin_models.inc CONTENT "BASALT_BUILT_MODEL(qwen4exp)\n" @ONLY)
 file(CONFIGURE OUTPUT ${CMAKE_BINARY_DIR}/generated/basalt_git.h CONTENT "#define BASALT_BENCH_GIT \"hip\"\n#define BASALT_BENCH_DIRTY 0\n" @ONLY)
 
-add_compile_definitions(BASALT_HIP=1 __HIP_PLATFORM_AMD__=1 OCML_BASIC_ROUNDED_OPERATIONS BASALT_CUDA_CC=906 BASALT_MODEL_QWEN4EXP=1
+add_compile_definitions(BASALT_HIP=1 __HIP_PLATFORM_AMD__=1 OCML_BASIC_ROUNDED_OPERATIONS BASALT_CUDA_CC=90 BASALT_MODEL_QWEN4EXP=1
   "BASALT_BUILT_MODELS=\"qwen4exp\"" "BASALT_KNOWN_MODELS=\"qwen4exp\"")
 include_directories(BEFORE ${R}/include/basalt/hip_compat)
 include_directories(${R}/include ${R}/src ${R} ${R}/src/program/cli ${R}/src/program/tokenizer ${CMAKE_BINARY_DIR}/generated)
@@ -47,3 +47,20 @@ find_package(Threads REQUIRED)
 add_executable(basalt ${_objs})
 target_link_options(basalt PRIVATE -L${ROCM_PATH}/lib -Wl,-rpath,${ROCM_PATH}/lib)
 target_link_libraries(basalt PRIVATE amdhip64 Threads::Threads ${CMAKE_DL_LIBS})
+
+# basalt-bench drives bin/basalt as a child process; it takes the host code it shares with the engine from its objects
+add_library(basalt_shared STATIC EXCLUDE_FROM_ALL ${_objs})
+set(_b bench_main bench_options bench_report bench_sessions quality_suite engine_session load_summary auto_plan community_row model_registry host_rates image_loan)
+set(_bench)
+foreach(_f IN LISTS _b)
+  if(NOT "${R}/src/program/${_f}.cpp" IN_LIST HIP_HOST)
+    list(APPEND _bench ${R}/src/program/${_f}.cpp)
+  endif()
+endforeach()
+add_executable(basalt-bench ${_bench})
+target_compile_options(basalt-bench PRIVATE -w)
+target_compile_definitions(basalt-bench PRIVATE BASALT_BENCH_ENGINE="$<TARGET_FILE:basalt>" BASALT_BENCH_DEVICE=""
+  BASALT_BENCH_FIXTURES="${R}/data/bench" BASALT_BENCH_SOURCE_DIR="${R}")
+target_link_options(basalt-bench PRIVATE -L${ROCM_PATH}/lib -Wl,-rpath,${ROCM_PATH}/lib)
+target_link_libraries(basalt-bench PRIVATE basalt_shared amdhip64 Threads::Threads ${CMAKE_DL_LIBS})
+add_dependencies(basalt-bench basalt)

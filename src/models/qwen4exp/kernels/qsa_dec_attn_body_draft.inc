@@ -280,12 +280,13 @@ __global__ void __launch_bounds__(THREADS) draft_merge(AttnArgs a) {
 
 // the int8 rows' block is small enough for two per multiprocessor: a decode window's chunk blocks (3 queries x 2 KV heads x
 // 33 chunks) then all run at once
-template <int KV_MODE, bool SEG>
+template <int KV_MODE, bool SEG, bool REUSE = false>
 __global__ void __launch_bounds__(THREADS, KV_MODE == 1 ? 2 : 1) attn_chunk_v2(AttnArgs a) {
     extern __shared__ __align__(16) unsigned char smem_raw[];
     pdl_launch_dependents();
     pdl_wait();
-    attn_chunk_dev<KV_MODE, SEG>(a, blockIdx.x, blockIdx.y, blockIdx.z, *reinterpret_cast<ChunkSmem<KV_MODE>*>(smem_raw));
+    attn_chunk_dev<KV_MODE, SEG>(a, blockIdx.x, blockIdx.y, blockIdx.z,
+                                 *reinterpret_cast<ChunkSmem<KV_MODE, REUSE>*>(smem_raw));
 }
 
 __global__ void __launch_bounds__(THREADS) attn_merge_v2(AttnArgs a) {

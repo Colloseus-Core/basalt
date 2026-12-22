@@ -1,3 +1,4 @@
+#include "basalt/core/amd_paths.hpp"
 #include "basalt/kernels/nv_asm.hpp"
 #include <vector>
 // src/models/qwen4exp/prefill/gemm.cu - see include/basalt/models/qwen4exp/prefill/gemm.hpp.
@@ -339,6 +340,7 @@ detail::PleWarmGate& ple_warm_gate() {
 }  // namespace
 
 bool Gemm::prepare_handle(std::string& err) {
+    if (basalt::core::amd_paths()) return true;   // no cuBLAS: prompts are read through the decode windows (--short-read)
     int dev = 0;
     cudaGetDevice(&dev);
     if (dev < 0 || dev >= 16 || g_prepared[dev] != nullptr) return true;
@@ -466,6 +468,10 @@ Gemm::~Gemm() {
 
 bool Gemm::init_external(void* stream, uint16_t* scratch, int64_t scratch_elems, void* workspace, size_t ws_bytes,
                          std::string& err) {
+    if (basalt::core::amd_paths()) {
+        stream_ = stream; external_ = true; workspace_ = workspace; ws_bytes_ = ws_bytes; scratch_ = scratch; scratch_elems_ = scratch_elems;
+        return true;
+    }
     cublasHandle_t h = nullptr;
     int dev = 0;
     cudaGetDevice(&dev);
@@ -499,7 +505,7 @@ void Gemm::rebind(uint16_t* scratch, int64_t scratch_elems, void* workspace, siz
     scratch_elems_ = scratch_elems;
     workspace_ = workspace;
     ws_bytes_ = ws_bytes;
-    cublasSetWorkspace((cublasHandle_t) handle_, workspace_, ws_bytes);
+    if (handle_ != nullptr) cublasSetWorkspace((cublasHandle_t) handle_, workspace_, ws_bytes);
 }
 
 bool Gemm::init(void* stream, int64_t scratch_elems, std::string& err) {

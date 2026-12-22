@@ -29,6 +29,7 @@
 // A list longer than 64 (top_k 0 = the whole vocabulary, or top_k > 64) takes the WIDE PATH: each row's penalised
 // logits sorted in the selection order (`sampler_wide_keys_kernel`, a radix sort), then `sampler_wide_tail_kernel`,
 // the same arithmetic over the sorted list.
+#include "basalt/core/amd_paths.hpp"
 #include "basalt/kernels/sampler.hpp"
 #include "basalt/core/diag.hpp"
 #include "philox.cuh"
@@ -72,7 +73,7 @@ bool sampler_wide_reserve(int n_vocab, void* stream) {
 
 bool sample_greedy_cluster(const float* logits, int n_tokens, int n_vocab, int* out, void* stream) {
     if (n_tokens <= 0 || n_vocab <= 0) return true;
-    if (n_tokens > 65535) return false;
+    if (n_tokens > 65535 || core::amd_paths()) return false;
     // Per device (a layer split runs on several): 1 the cluster kernel runs here, 2 it does not - thread-block clusters, code built
     // for it (an older build's PTX holds a trap: the PTX version says which), and room for one cluster of kAmCtas CTAs.
     static int ok[64] = {};
@@ -116,7 +117,7 @@ bool sample_greedy_cluster(const float* logits, int n_tokens, int n_vocab, int* 
 bool sample_greedy_top_prob(const float* logits, int n_tokens, int n_vocab, const int32_t* map, int* out, float* probs,
                             void* stream) {
     if (n_tokens <= 0 || n_vocab <= 0) return true;
-    if (n_tokens > 65535) return false;
+    if (n_tokens > 65535 || core::amd_paths()) return false;
     // per device, as in sample_greedy_cluster: 1 runs here, 2 does not
     static int ok[64] = {};
     int dev = 0;

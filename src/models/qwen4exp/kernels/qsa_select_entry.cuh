@@ -110,6 +110,7 @@ namespace {
 // This card runs block_scores_tc_kernel: TF32 MMA needs a recent card (an older one keeps the warp kernel), and the
 // kernel's shared memory is opted in per device (a layer split runs it on several).
 bool tc_device_ok() {
+    if (core::amd_paths()) return false;
     static std::atomic<int> cc_major[64];
     int dev = 0;
     if (cudaGetDevice(&dev) != cudaSuccess || dev < 0 || dev >= 64) { cudaGetLastError(); return false; }
@@ -280,6 +281,7 @@ ClusterProbe query_active_clusters(int& out_cap) {
 // compiled for sm_90+ (a build with only older code JIT-compiles PTX whose copy of the kernel is a trap).
 // Transient CUDA errors are never permanently cached; definitive results are published once via CAS.
 ClusterCaps cluster_caps_for_device(int dev) {
+    if (core::amd_paths()) return {};
     static std::atomic<uint64_t> packed[64];
     uint64_t v = packed[dev].load(std::memory_order_acquire);
     if ((v & 3ull) == 0ull) {

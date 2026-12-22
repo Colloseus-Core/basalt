@@ -1,3 +1,4 @@
+#include "basalt/core/amd_paths.hpp"
 #include "basalt/core/device_copy.hpp"
 #include "basalt/core/diag.hpp"
 #include "common.hpp"
@@ -325,6 +326,18 @@ bool Verifier::run_begin(int T, const int32_t* tokens, int64_t pos0, std::string
         if (tail) { release_gpu_waits(5000); (void) peer_released(); }
         return false;
     }
+    // HIP's graph launch can block until the card has run most of the graph: whatever the graph waits for is written first
+    const bool host_first = amd_paths() && ar_on() && tp_sync_ == nullptr;
+#ifdef BASALT_HIP
+    if (!host_first) {
+        err = "verify: on an AMD card every expert must be in VRAM (the graph would wait for the host, whose launch waits for it)";
+        return false;
+    }
+#endif
+    if (host_first) {
+        if (do_ple && !ss.ple.table->gather_batch(ple_rows, (size_t) T, h_ple_, err)) return false;
+        ar_handoff();
+    }
     const cudaError_t le = cudaGraphLaunch(ar_off_ ? exec_nr_[T] : exec_[T], cs_);
     for (int i = 0; le == cudaSuccess && i < fill; ++i) (void) cudaMemsetAsync(fill_word, 0, 4, cs_);
     in_place_run_ = T == 1 ? (ar_off_ ? 1 : 0) : -1;
@@ -387,7 +400,7 @@ bool Verifier::run_begin(int T, const int32_t* tokens, int64_t pos0, std::string
     fl_.early_sample = early_sample;
     fl_.probe = probe;
     if (ar_on()) {
-        if (tp_sync_ == nullptr) {
+        if (tp_sync_ == nullptr && !host_first) {
             if (do_ple) {
                 const Clock::time_point tp = Clock::now();
                 if (!ss.ple.table->gather_batch(ple_rows, (size_t) T, h_ple_, err)) {

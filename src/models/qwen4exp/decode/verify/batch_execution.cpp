@@ -1,3 +1,4 @@
+#include "basalt/core/amd_paths.hpp"
 #include "common.hpp"
 #include "expert_plan.hpp"
 #include "diagnostics.hpp"
@@ -270,6 +271,16 @@ bool Verifier::run_slot_segs_one(const int* rows, const int* lens, int S, const 
     }
     set_head_keep(0);   // the slots sample with their own parameters: every row exact
     if (ar_on() && h_plan_err_ != nullptr) *(volatile uint32_t*) h_plan_err_ = 0;
+    const bool host_first = amd_paths() && ar_on();   // see run_begin
+#ifdef BASALT_HIP
+    if (!host_first) { err = "verify: on an AMD card every expert must be in VRAM"; return false; }
+#endif
+    if (host_first) {
+        const size_t n = ple_defer_n_;
+        ple_defer_n_ = 0;
+        if (n > 0 && !ss_->ple.table->gather_batch(ple_defer_keys_.data(), n, h_ple_, err)) return false;
+        ar_handoff();
+    }
     const Clock::time_point run0 = Clock::now();
     const cudaError_t le = cudaGraphLaunch(exec_bm_[bkey(last_cap_)], cs_);
     if (le != cudaSuccess) {
@@ -290,7 +301,7 @@ bool Verifier::run_slot_segs_one(const int* rows, const int* lens, int S, const 
             return false;
         }
     }
-    if (ar_on()) ar_handoff();
+    if (ar_on() && !host_first) ar_handoff();
     for (int64_t k = 0; k < steps; ++k) {
         const int64_t l = lb_ + k;
         const uint32_t want = (uint32_t) (k + 1);

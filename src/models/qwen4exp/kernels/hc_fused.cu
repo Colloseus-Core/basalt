@@ -3,6 +3,7 @@
 // Built WITHOUT fast math, like fused_gr.cu, so the hc arithmetic below is fused_gr.cu's expressions compiled the
 // same way.  The router part reproduces kernels built WITH fast math (the MMVF GEMV and the native top-10): those
 // operations are spelled out as the flush-to-zero PTX instructions that build emits.
+#include "basalt/core/amd_paths.hpp"
 #include "basalt/core/cuda_cc.hpp"
 #include "basalt/core/device_copy.hpp"
 #include "basalt/core/diag.hpp"
@@ -64,7 +65,7 @@ void hc_fused_set_debug_a3b(unsigned long long* dbg) { g_dbg = dbg; }
 bool hc_fused_supported_a3b();
 void hc_fused_set_debug_a3b(unsigned long long* dbg);
 // both widths' builds set up together: the first read may run inside a graph capture
-bool hc_fused_supported() { return dev_info().ok && hc_fused_supported_a3b(); }
+bool hc_fused_supported() { return !core::amd_paths() && dev_info().ok && hc_fused_supported_a3b(); }
 void hc_fused_init() { (void) hc_fused_supported(); }
 void hc_fused_set_debug(unsigned long long* dbg) {
     g_dbg = dbg;

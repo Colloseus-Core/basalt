@@ -103,9 +103,16 @@ void qsa_dec_attn(const float* q, const QsaAttnPools& pools, const int32_t* ids,
         opt_in<1>(attn_chunk_v2<1, false>, bytes);
         launch_pdl(attn_chunk_v2<1, false>, grid, dim3(THREADS), bytes, st, a);
     } else {
-        constexpr size_t bytes = sizeof(ChunkSmem<0>);
-        opt_in<0>(attn_chunk_v2<0, false>, bytes);
-        launch_pdl(attn_chunk_v2<0, false>, grid, dim3(THREADS), bytes, st, a);
+        if (core::amd_paths()) {   // the values in the keys' place: the block fits an MI50's 64 KiB
+            constexpr size_t bytes = sizeof(ChunkSmem<0, true>);
+            static_assert(G > 12 || bytes <= 64 * 1024);
+            opt_in<0>(attn_chunk_v2<0, false, true>, bytes);
+            launch_pdl(attn_chunk_v2<0, false, true>, grid, dim3(THREADS), bytes, st, a);
+        } else {
+            constexpr size_t bytes = sizeof(ChunkSmem<0>);
+            opt_in<0>(attn_chunk_v2<0, false>, bytes);
+            launch_pdl(attn_chunk_v2<0, false>, grid, dim3(THREADS), bytes, st, a);
+        }
     }
     const size_t mbytes = (size_t) (2 * a.n_chunks + WARPS + HD) * sizeof(float);
     if (merge_after != nullptr) cudaStreamWaitEvent(st, (cudaEvent_t) merge_after, 0);
@@ -176,9 +183,16 @@ void qsa_dec_attn_seg(const float* q, const QsaSegTable& t, int mode, const int3
         opt_in<8>(attn_chunk_v2<6, true>, bytes);
         launch_pdl(attn_chunk_v2<6, true>, grid, dim3(THREADS), bytes, st, a);
     } else {   // FP16
-        constexpr size_t bytes = sizeof(ChunkSmem<0>);
-        opt_in<3>(attn_chunk_v2<0, true>, bytes);
-        launch_pdl(attn_chunk_v2<0, true>, grid, dim3(THREADS), bytes, st, a);
+        if (core::amd_paths()) {   // the values in the keys' place: the block fits an MI50's 64 KiB
+            constexpr size_t bytes = sizeof(ChunkSmem<0, true>);
+            static_assert(G > 12 || bytes <= 64 * 1024);
+            opt_in<3>(attn_chunk_v2<0, true, true>, bytes);
+            launch_pdl(attn_chunk_v2<0, true, true>, grid, dim3(THREADS), bytes, st, a);
+        } else {
+            constexpr size_t bytes = sizeof(ChunkSmem<0>);
+            opt_in<3>(attn_chunk_v2<0, true>, bytes);
+            launch_pdl(attn_chunk_v2<0, true>, grid, dim3(THREADS), bytes, st, a);
+        }
     }
     const size_t mbytes = (size_t) (2 * a.n_chunks + WARPS + HD) * sizeof(float);
     opt_in_merge<1>(attn_merge_v2, mbytes);
