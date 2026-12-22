@@ -1,0 +1,4 @@
+date,moteur,commit,modele,mtp,carte,tokens_s,tokens,ms_par_passe,jonction_max_c,watts_max,note
+2026-12-22,maya,patch-0004,miFP4v3,non,1,64.3,534,15.5,81,168,
+2026-12-22,maya,patch-0004,miFP4v3,oui,1,69.5,534,34.1,86,164,309 brouillons gardes sur 446
+2026-12-22,maya,patch-0004,miFP4v2,non,0,60.5,548,16.5,82,174,
