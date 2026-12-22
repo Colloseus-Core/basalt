@@ -2,6 +2,9 @@
 // the a/b gates, the step commit with its device-counter, lazy and segmented forms, and the step norms.
 #pragma once
 
+#if defined(BASALT_HIP)
+#include "basalt/hip_compat/wave64.h"
+#endif
 #include "basalt/kernels/nv_asm.hpp"
 #include "verify_kernels_common.cuh"
 
@@ -283,12 +286,77 @@ __device__ __forceinline__ int commit_total(const GdnCommitLayers& a, int conv_b
     return all_in_place(a) ? 0 : (a.h_v * (S / 32) + conv_blocks) * a.n_layers;
 }
 
+#if defined(BASALT_HIP)
+// The commit's items on the AMD card: an item's 32 state columns by two whole waves, 16 columns each over all 128 rows (gdn_amd.cu's
+// layout), so its sums stay in a wave.  The claims and the count of finished items are the portable drain's.
+__device__ __forceinline__ void commit_drain_amd(const GdnCommitLayers& a, int n, int conv_blocks, uint32_t* claim, uint32_t* done) {
+    const int per_state = a.h_v * (S / 32), per_layer = per_state + conv_blocks, total = commit_total(a, conv_blocks);
+    if (total == 0) return;
+    __shared__ int s_i[2];
+    const int id = threadIdx.y * 32 + threadIdx.x, lane = id & 63, cg = lane & 3, rows = (lane >> 2) * 8;
+    const int own = ((lane >> 4) & 1) + ((lane >> 4) & 2);
+    const size_t rs = (size_t) a.h_v * S;
+    if (id == 0) s_i[0] = (int) atomicAdd(claim, 1u);
+    __syncthreads();
+    int i = s_i[0], slot = 1;   // two slots, as below: the next claim never lands on one still being read
+    while (i < total) {
+        if (id == 0) s_i[slot] = (int) atomicAdd(claim, 1u);
+        const int l = i / per_layer, j = i - l * per_layer;
+        if (n > 0 && !in_place_item(a, i, per_layer)) {
+            float* const state = a.state + (size_t) l * a.state_stride;
+            if (j >= per_state) {
+                gdn_conv_commit_n(state + (size_t) S * a.h_v * S, a.qkv + (size_t) l * a.h_stride, a.C, n, (j - per_state) * 32 * RG + id);
+            } else {
+                const int head = j >> 2, c0 = (j & 3) * 32 + (id >> 6) * 16 + cg * 4, qk = S * a.h_k;
+                float* const base = state + ((size_t) rows * a.h_v + head) * S + c0;
+                float s[8][4];
+#pragma unroll
+                for (int r = 0; r < 8; ++r) {
+                    const float4 q = *reinterpret_cast<const float4*>(base + r * rs);
+                    s[r][0] = q.x; s[r][1] = q.y; s[r][2] = q.z; s[r][3] = q.w;
+                }
+                for (int t = 0; t < n; ++t) {
+                    const float* ht = a.h + (size_t) l * a.h_stride + (size_t) t * a.C;
+                    const size_t gi = (size_t) l * a.gb_stride + (size_t) t * a.h_v + head;
+                    const float4 k0 = *reinterpret_cast<const float4*>(ht + qk + (head % a.h_k) * S + rows);
+                    const float4 k1 = *reinterpret_cast<const float4*>(ht + qk + (head % a.h_k) * S + rows + 4);
+                    const float x = ht[2 * qk + head * S + c0 + own], g = __expf(a.gate[gi]), be = a.beta[gi];
+                    const float k[8] = {k0.x, k0.y, k0.z, k0.w, k1.x, k1.y, k1.z, k1.w};
+                    float v[4], d[4];
+#pragma unroll
+                    for (int c = 0; c < 4; ++c) {
+                        v[c] = 0.0f;
+#pragma unroll
+                        for (int r = 0; r < 8; ++r) v[c] = fmaf(s[r][c], k[r], v[c]);
+                    }
+                    basalt::hip::col_spread((x - g * basalt::hip::col_sum(v, lane)) * be, lane, d);
+#pragma unroll
+                    for (int c = 0; c < 4; ++c)
+#pragma unroll
+                        for (int r = 0; r < 8; ++r) s[r][c] = fmaf(g, s[r][c], k[r] * d[c]);
+                }
+#pragma unroll
+                for (int r = 0; r < 8; ++r) *reinterpret_cast<float4*>(base + r * rs) = make_float4(s[r][0], s[r][1], s[r][2], s[r][3]);
+            }
+        }
+        __threadfence();
+        __syncthreads();
+        if (id == 0) atomicAdd(done, 1u);
+        i = s_i[slot];
+        slot ^= 1;
+    }
+}
+#endif
+
 // Items claimed one counter step ahead of the loads, which are one item ahead of the run: the next item's loads and the
 // claim after it are in flight while this item computes.  Finished items are added to `done` four at a time (one fence
 // per batch) and at the end.
 template <int MAXT>
 __device__ __forceinline__ void commit_drain(const GdnCommitLayers& a, int n, int conv_blocks, uint32_t* claim,
                                              uint32_t* done) {
+#if defined(BASALT_HIP)
+    if (MAXT > 0) return commit_drain_amd(a, n, conv_blocks, claim, done);
+#endif
     const int per_state = a.h_v * (S / 32), per_layer = per_state + conv_blocks, total = commit_total(a, conv_blocks);
     if (total == 0) return;
     __shared__ uint32_t s_c[2];

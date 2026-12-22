@@ -25,25 +25,6 @@ __device__ __forceinline__ float silu(float x) { return x / (1.0f + expf(-x)); }
 __device__ __forceinline__ float hi16(uint32_t w) { return __uint_as_float(w & 0xffff0000u); }
 __device__ __forceinline__ float lo16(uint32_t w) { return __uint_as_float(w << 16); }
 
-// Four column sums over the wave's 16 row groups (lane = 4 x row group + column group): the lane ends with the total of
-// column 2 bit5 + bit4 of its four.
-__device__ __forceinline__ float col_sum(const float (&v)[4], int lane) {
-    const bool u5 = (lane & 32) != 0, u4 = (lane & 16) != 0;
-    const float a0 = v[0], a1 = v[1], a2 = v[2], a3 = v[3];
-    const float b0 = (u5 ? a2 : a0) + wave_read(u5 ? a0 : a2, lane ^ 32);
-    const float b1 = (u5 ? a3 : a1) + wave_read(u5 ? a1 : a3, lane ^ 32);
-    float c = (u4 ? b1 : b0) + wave_read(u4 ? b0 : b1, lane ^ 16);
-    c += wave_read(c, lane ^ 8);
-    return c + wave_read(c, lane ^ 4);
-}
-// and back: the four values, each held by the lanes col_sum left it with
-__device__ __forceinline__ void col_spread(float c, int lane, float (&v)[4]) {
-    const bool u5 = (lane & 32) != 0, u4 = (lane & 16) != 0;
-    const float p = wave_read(c, lane ^ 16), b0 = u4 ? p : c, b1 = u4 ? c : p;
-    const float q0 = wave_read(b0, lane ^ 32), q1 = wave_read(b1, lane ^ 32);
-    v[0] = u5 ? q0 : b0; v[1] = u5 ? q1 : b1; v[2] = u5 ? b0 : q0; v[3] = u5 ? b1 : q1;
-}
-
 template <int T>
 __global__ void __launch_bounds__(64 * W) gdn_rec_amd_kernel(const DecRecArgs a) {
     __shared__ __align__(16) float ch[3][T][S];   // the head's q, k (normalised) and v channels; then ch[0]: the raw output

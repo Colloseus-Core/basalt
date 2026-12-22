@@ -135,6 +135,58 @@ class NextnTest(unittest.TestCase):
             A.for_architecture("qwen4exp").split_source(self.model(self.tensors()), {**self.MD, "qwen4exp.nextn_predict_layers": 3})
 
 
+class GgufMtpTest(unittest.TestCase):
+    """The draft layer's sections read from the GGUF's own next-n block."""
+    N, NE = 256, 4
+
+    def model(self, folder):
+        rng, off, tensors, data = np.random.default_rng(1), 0, {}, b""
+        n, ne = self.N, self.NE
+        shapes = {k: ([n], 0, "F32") if kind == "f32" else ([n, n], 8, "Q8_0") for k, (_, kind) in S.NEXTN_MAP.items()}
+        shapes[S.NEXTN_EH] = ([2 * n, n], 8, "Q8_0")
+        for r in S.ROLES:
+            shapes[f"ffn_{r}_exps.weight"] = ([n, n, ne], 8, "Q8_0")
+        self.raw = {}
+        for name, (shape, tid, tname) in shapes.items():
+            t = TensorInfo(name, shape, tid, tname, off)
+            b = rng.standard_normal(n).astype("<f4").tobytes() if tid == 0 else rng.integers(0, 60, t.expected_bytes(), dtype=np.uint8).tobytes()
+            self.assertEqual(len(b), t.expected_bytes())
+            self.raw[name], tensors[name], off, data = b, t, off + len(b), data + b
+        path = Path(folder) / "m.gguf"
+        path.write_bytes(b"HEAD" + data)
+        g = type("G", (), {"data_start": 4})()
+        return type("M", (), {"nextn": {k: (g, t, path) for k, t in tensors.items()}})()
+
+    def test_the_sections_hold_the_blocks_bytes(self):
+        with tempfile.TemporaryDirectory() as d:
+            m = S.GgufMtp(self.model(d))
+            dense = b"".join(m.dense_chunks())
+            index = {f[0]: f[1:] for f in (l.split() for l in m.dense_index().decode().splitlines())}
+            at = lambda k: dense[int(index[k][3]):int(index[k][3]) + int(index[k][4])]   # noqa: E731
+            row = self.N // 32 * 34
+            eh = np.frombuffer(self.raw[S.NEXTN_EH], np.uint8).reshape(self.N, 2, row)
+            self.assertEqual(at("fc_embedding.weight"), eh[:, 0].tobytes())
+            self.assertEqual(at("fc_hidden.weight"), eh[:, 1].tobytes())
+            self.assertEqual(at("self_attn.q_proj.weight"), self.raw["attn_q.weight"])
+            self.assertEqual(set(index), {v[0] for v in S.NEXTN_MAP.values()} | {"fc_embedding.weight", "fc_hidden.weight"})
+            self.assertTrue(all(int(v[3]) % 256 == 0 for v in index.values()))
+            one = self.N * row
+            experts = b"".join(m.expert_chunks(group=3))
+            self.assertEqual(len(experts), m.expert_bytes)
+            for e in range(self.NE):
+                for i, r in enumerate(S.ROLES):
+                    a = (3 * e + i) * one
+                    self.assertEqual(experts[a:a + one], self.raw[f"ffn_{r}_exps.weight"][e * one:(e + 1) * one])
+            self.assertEqual(m.expert_layout().decode().splitlines()[1], f"0 8 8 0 {3 * one} 8")
+
+    def test_a_missing_tensor_is_named(self):
+        with tempfile.TemporaryDirectory() as d:
+            m = self.model(d)
+            del m.nextn["attn_v.weight"]
+            with self.assertRaisesRegex(S.ConvertError, "attn_v.weight"):
+                S.GgufMtp(m)
+
+
 @unittest.skipUnless(os.environ.get("BASALT_QWEN4_GGUF_DIR"), "set BASALT_QWEN4_GGUF_DIR to convert llama.cpp's tiny Qwen4 GGUFs")
 class TinyGgufTest(unittest.TestCase):
     def convert(self, kind):
