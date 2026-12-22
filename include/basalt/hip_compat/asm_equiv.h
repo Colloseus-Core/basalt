@@ -49,13 +49,13 @@ __device__ __forceinline__ unsigned add_acq_rel(void* p, unsigned v) { return __
 
 /// prmt.b32: byte i of the result is byte (sel nibble i, 0..3 of a, 4..7 of b); a nibble's top bit repeats the sign.
 __device__ __forceinline__ unsigned prmt(unsigned a, unsigned b, unsigned sel) {
-    const unsigned long long ab = ((unsigned long long) b << 32) | a;
-    unsigned r = 0;
-    for (int i = 0; i < 4; ++i) {
-        const unsigned n = (sel >> (4 * i)) & 15u, v = (unsigned) (ab >> (8 * (n & 7u))) & 255u;
-        r |= ((n & 8u) ? ((v & 0x80u) ? 255u : 0u) : v) << (8 * i);
-    }
-    return r;
+    const unsigned r = byte_perm(a, b, sel);
+    unsigned m = sel & 0x8888u;   // the bytes that repeat their sign bit
+    m = (m | (m << 8)) & 0x00ff00ffu;
+    m = ((m | (m << 4)) & 0x08080808u) >> 3;
+    const unsigned s = (r >> 7) & 0x01010101u;
+    m = (m << 8) - m;
+    return (r & ~m) | (((s << 8) - s) & m);
 }
 
 __host__ __device__ __forceinline__ unsigned bf16_bits(float v) {   // nearest, ties to even

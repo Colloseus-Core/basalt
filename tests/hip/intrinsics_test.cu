@@ -8,7 +8,7 @@
 #include <vector>
 
 namespace {
-constexpr int kOps = 11, kBlocks = 3;
+constexpr int kOps = 15, kBlocks = 3;
 
 uint32_t value(uint32_t block, uint32_t t) { return (block * 7919u + t) * 2654435761u; }
 
@@ -28,6 +28,12 @@ __global__ void lanes(uint32_t* out) {
     o[9] = (uint32_t) __dp4a((int) v, (int) (v ^ 0x80ff7f01u), 5);
     const float4 f = __shfl_xor_sync(all, make_float4((float) t, 1.f, 2.f, (float) lane), 1);
     o[10] = (uint32_t) f.x * 256u + (uint32_t) f.w;
+    const uint32_t v2 = v * 31u + 17u, sel = v >> 9;
+    o[11] = __byte_perm(v, v2, sel);
+    const int2 q = ::basalt::hip::iq4nl_lookup(v);
+    o[12] = (uint32_t) q.x;
+    o[13] = (uint32_t) q.y;
+    o[14] = ::basalt::hip::prmt(v, v2, sel);
 }
 
 int host() {
@@ -76,6 +82,15 @@ int gpu(uint32_t threads) {
             }
             const uint32_t y = v ^ 0x80ff7f01u;
             for (int i = 0; i < 32; i += 8) r[9] += (uint32_t) ((int) (int8_t) (v >> i) * (int) (int8_t) (y >> i));
+            constexpr int8_t nl[16] = {-127, -104, -83, -65, -49, -35, -22, -10, 1, 13, 25, 38, 53, 69, 89, 113};
+            const uint64_t two = (uint64_t) (v * 31u + 17u) << 32 | v;
+            for (int i = 0; i < 4; ++i) {
+                const uint32_t n = v >> 9 >> (4 * i) & 15u, x = (uint32_t) (two >> (8 * (n & 7u))) & 255u;
+                r[11] |= x << (8 * i);
+                r[12] |= (uint32_t) (uint8_t) nl[v >> (8 * i) & 15u] << (8 * i);
+                r[13] |= (uint32_t) (uint8_t) nl[v >> (8 * i + 4) & 15u] << (8 * i);
+                r[14] |= (n & 8u ? (x & 128u ? 255u : 0u) : x) << (8 * i);
+            }
             for (int k = 0; k < kOps; ++k) bad[k] += h[((size_t) b * threads + t) * kOps + k] != r[k];
         }
     std::printf("gpu, %3u threads:", threads);

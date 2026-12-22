@@ -491,7 +491,7 @@ template<> struct Split<145> {   // miFP4 v2
         const block_mifp4v2* bq4 = (const block_mifp4v2*) vbq + kbx;
         W r;
 #pragma unroll
-        for (int j = 0; j < 4; ++j) r.v[j] = get_int_from_table_16(get_int_b4(bq4->qs, iqs + j), kvalues_iq4nl);
+        for (int j = 0; j < 4; ++j) r.v[j] = iq4nl_16(get_int_b4(bq4->qs, iqs + j));
         r.dw = mifp4_scale(bq4->e[iqs / 4]);
         return r;
     }

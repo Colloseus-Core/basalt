@@ -107,6 +107,34 @@ __device__ __forceinline__ unsigned dp4a(unsigned a, unsigned b, unsigned c) {
 #endif
 }
 
+/// Bytes of (y:x), each chosen by the low three bits of a nibble of s.  HIP's own __byte_perm goes through the stack.
+__device__ __forceinline__ unsigned byte_perm(unsigned x, unsigned y, unsigned s) {
+    unsigned c = s & 0xffffu;
+    c = (c | (c << 8)) & 0x00ff00ffu;
+    c = (c | (c << 4)) & 0x07070707u;
+#if defined(__gfx906__)
+    return __builtin_amdgcn_perm(y, x, c);
+#else
+    const unsigned long long v = ((unsigned long long) y << 32) | x;
+    unsigned r = 0;
+    for (int i = 0; i < 32; i += 8) r |= ((unsigned) (v >> (8 * ((c >> i) & 7u))) & 255u) << i;
+    return r;
+#endif
+}
+/// The IQ4_NL values of a word's four low nibbles (x) and of its four high ones (y).
+__device__ __forceinline__ int2 iq4nl_lookup(unsigned q) {
+#if defined(__gfx906__)
+    const auto four = [](unsigned n) {   // n: one index a byte, 0..15
+        const unsigned s = n & 0x07070707u;
+        const unsigned lo = __builtin_amdgcn_perm(0xf6eaddcfu, 0xbfad9881u, s), hi = __builtin_amdgcn_perm(0x71594535u, 0x26190d01u, s);
+        return (int) __builtin_amdgcn_perm(hi, lo, ((n >> 1) & 0x04040404u) | 0x03020100u);
+    };
+    return make_int2(four(q & 0x0f0f0f0fu), four((q >> 4) & 0x0f0f0f0fu));
+#else
+    return make_int2((int) q, 0);   // the host pass only parses it
+#endif
+}
+
 // CUDA's byte SIMD: four independent bytes in a word.
 __host__ __device__ __forceinline__ unsigned vadd4(unsigned a, unsigned b) {
     return ((a & 0x7f7f7f7fu) + (b & 0x7f7f7f7fu)) ^ ((a ^ b) & 0x80808080u);
@@ -167,6 +195,7 @@ __device__ __forceinline__ void __syncwarp_basalt() { __builtin_amdgcn_fence(__A
 #define __vcmpne4(a, b) ::basalt::hip::vcmpne4(a, b)
 #define __vsubss4(a, b) ::basalt::hip::vsubss4(a, b)
 #define __trap() __builtin_trap()
+#define __byte_perm(x, y, s) ::basalt::hip::byte_perm((unsigned) (x), (unsigned) (y), (unsigned) (s))
 #define __popc(x) __builtin_popcount(x)
 #define __nanosleep(ns) __builtin_amdgcn_s_sleep(1)
 #define __ballot_sync(...) ::basalt::hip::ballot(__VA_ARGS__)
