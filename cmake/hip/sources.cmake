@@ -59,6 +59,7 @@ set(HIP_KERNELS
   src/models/qwen4exp/kernels/fused_gr.cu
   src/models/qwen4exp/kernels/gdn.cu
   src/models/qwen4exp/kernels/gr.cu
+  src/models/qwen4exp/kernels/hc8_amd.cu
   src/models/qwen4exp/kernels/hc8_gr.cu
   src/models/qwen4exp/kernels/hc_fp8_mix.cu
   src/models/qwen4exp/kernels/hc_fused.cu

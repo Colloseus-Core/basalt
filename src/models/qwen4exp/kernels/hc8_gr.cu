@@ -10,6 +10,7 @@
 #include "basalt/core/amd_paths.hpp"
 #include "basalt/models/qwen4exp/kernels/fused_gr.hpp"
 #include "basalt/models/qwen4exp/kernels/hc_fused.hpp"
+#include "hc8_amd.hpp"
 
 #include <cooperative_groups.h>
 #include <cuda_fp16.h>
@@ -17,6 +18,10 @@
 
 #include <cstdio>
 #include <cstdlib>
+#include <map>
+#include <mutex>
+#include <thread>
+#include <utility>
 #include "basalt/log.hpp"
 
 namespace basalt::kernels {
@@ -340,6 +345,39 @@ void launch_down(const Hc8Gr& p, unsigned rows, unsigned tiles, cudaStream_t st)
     else hc8_down_kernel<TT><<<dim3((unsigned) MAX_HC, rows, tiles), DOWN_THREADS, 0, st>>>(p);
 }
 
+#if defined(BASALT_HIP)
+// The AMD read's f16 scratch, one for each `lo` buffer: reads that may run side by side have their own lo.
+uint16_t* amd_xn(const float* lo) {
+    static std::mutex m;
+    static std::map<std::pair<int, const float*>, uint16_t*> made;
+    static std::map<int, std::pair<uint16_t*, int>> chunk;   // device -> what is left of its last allocation
+    int dev = 0;
+    cudaGetDevice(&dev);
+    const std::lock_guard<std::mutex> g(m);
+    uint16_t*& p = made[{dev, lo}];
+    if (p == nullptr) {
+        constexpr int kTokens = 64;
+        auto& c = chunk[dev];
+        if (c.second == 0) {
+            // on a thread of its own: this one may be recording a graph, where HIP refuses to allocate
+            cudaError_t e = cudaSuccess;
+            std::thread([&] {
+                e = cudaSetDevice(dev);
+                if (e == cudaSuccess) e = cudaMalloc((void**) &c.first, (size_t) kTokens * kHc8AmdXn * 2);
+            }).join();
+            if (e != cudaSuccess) {
+                basalt::log::error("basalt", "hc8_gr_read: no memory for the scratch");
+                std::exit(1);
+            }
+            c.second = kTokens;
+        }
+        p = c.first;
+        c.first += kHc8AmdXn;
+        --c.second;
+    }
+    return p;
+}
+#endif
 }  // namespace
 
 bool hc8_gr_read_multi(const FusedGrArgs* a, int n_tok, int64_t n_embd, int64_t hc, void* stream) {
@@ -380,6 +418,29 @@ bool hc8_gr_read_multi(const FusedGrArgs* a, int n_tok, int64_t n_embd, int64_t 
     if (inj) { p.qi = vi.q; p.si = vi.s; p.si_row = vi.srow; }
     p.T = n_tok; p.n = (int) n_embd; p.hc = (int) hc; p.lr = vd.rows; p.ninj = inj ? (int) hc : 0;
     p.apply = a[0].apply; p.eps = a[0].eps;
+#if defined(BASALT_HIP)
+    if (hc8_amd_supported(p.n, p.hc, p.lr) && core::exp_flag("amd_hc8", 1) != 0) {
+        for (int t0 = 0; t0 < n_tok; t0 += kHc8AmdT) {
+            const int nt = min(kHc8AmdT, n_tok - t0);
+            Hc8AmdArgs q{};
+            for (int t = 0; t < nt; ++t) {
+                q.R[t] = p.R[t0 + t]; q.R_out[t] = p.R_out[t0 + t]; q.bo[t] = p.bo[t0 + t]; q.inj_prev[t] = p.inj_prev[t0 + t];
+                q.lo[t] = p.lo[t0 + t]; q.rs[t] = p.rs[t0 + t]; q.inj_out[t] = p.inj_out[t0 + t]; q.mixed[t] = p.mixed[t0 + t];
+                q.xn[t] = amd_xn(p.lo[t0 + t]);
+            }
+            q.w_norm = p.w_norm; q.qd = p.qd; q.qu = p.qu; q.qi = p.qi; q.sd = p.sd; q.su = p.su; q.si = p.si;
+            q.sd_row = p.sd_row; q.su_row = p.su_row; q.si_row = p.si_row;
+            q.lr = p.lr; q.ninj = p.ninj; q.apply = p.apply; q.eps = p.eps;
+            hc8_amd_launch(q, nt, stream);
+        }
+        const cudaError_t e = cudaGetLastError();
+        if (e != cudaSuccess) {
+            basalt::log::error("basalt", "hc8_gr_read: %s", cudaGetErrorString(e));
+            std::exit(1);
+        }
+        return true;
+    }
+#endif
     cudaStream_t st = (cudaStream_t) stream;
     const unsigned rows = (unsigned) ((p.lr + p.ninj + DOWN_ROWS - 1) / DOWN_ROWS);
     const unsigned cols = (unsigned) ((n_embd + UP_THREADS / 32 - 1) / (UP_THREADS / 32));

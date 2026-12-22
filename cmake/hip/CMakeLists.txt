@@ -64,3 +64,12 @@ target_compile_definitions(basalt-bench PRIVATE BASALT_BENCH_ENGINE="$<TARGET_FI
 target_link_options(basalt-bench PRIVATE -L${ROCM_PATH}/lib -Wl,-rpath,${ROCM_PATH}/lib)
 target_link_libraries(basalt-bench PRIVATE basalt_shared amdhip64 Threads::Threads ${CMAKE_DL_LIBS})
 add_dependencies(basalt-bench basalt)
+
+# the AMD kernels against the portable ones, on the card: cmake --build build-hip --target hc8_test && build-hip/bin/hc8_test
+foreach(_t hc8_test floor_test)
+  set_source_files_properties(${R}/tests/hip/${_t}.cu PROPERTIES LANGUAGE CXX COMPILE_OPTIONS
+    "-xhip;--offload-arch=gfx906;--rocm-path=${ROCM_PATH};-include;cuda_runtime.h;-w")
+  add_executable(${_t} EXCLUDE_FROM_ALL ${R}/tests/hip/${_t}.cu)
+  target_link_options(${_t} PRIVATE -L${ROCM_PATH}/lib -Wl,-rpath,${ROCM_PATH}/lib)
+  target_link_libraries(${_t} PRIVATE basalt_shared amdhip64 Threads::Threads ${CMAKE_DL_LIBS})
+endforeach()
