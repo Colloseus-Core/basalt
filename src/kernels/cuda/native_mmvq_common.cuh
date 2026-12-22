@@ -73,6 +73,13 @@ struct IQ4XSBlock {
     uint8_t scales_l[4];
     uint8_t qs[128];
 };
+// miFP4 v2, 4.25 bits a weight: one 8-bit scale per 32 values (mifp4_scale), then 4-bit indices into the IQ4_NL table laid out as
+// IQ4_XS lays them out.
+struct MiFP4Block {
+    uint8_t e[8];
+    uint8_t qs[128];
+};
+static_assert(sizeof(MiFP4Block) == 136);
 struct Q4KBlock {
     half2 dm;
     uint8_t scales[12];
@@ -121,6 +128,14 @@ static_assert(sizeof(Q50Block) == 22 && alignof(Q50Block) == 2 &&
               offsetof(Q50Block, qh) == 2 && offsetof(Q50Block, qs) == 6);
 static_assert(sizeof(Q80Block) == 34 && alignof(Q80Block) == 2 && offsetof(Q80Block, qs) == 2);
 static_assert(sizeof(IQ4NLBlock) == 18 && alignof(IQ4NLBlock) == 2 && offsetof(IQ4NLBlock, qs) == 2);
+
+/// A miFP4 scale: sign, then a 7-bit code c in quarter octaves, 2^(c / 4 - 24); code 0 is zero.
+__device__ __forceinline__ float mifp4_scale(uint8_t e) {
+    const unsigned c = e & 0x7fu;
+    if (c == 0u) return 0.0f;
+    const unsigned f = (c & 2u) ? ((c & 1u) ? 0x3fd744fdu : 0x3fb504f3u) : ((c & 1u) ? 0x3f9837f0u : 0x3f800000u);
+    return __uint_as_float((f + (((c >> 2) - 24u) << 23)) | ((unsigned) (e & 0x80u) << 24));
+}
 
 __device__ __forceinline__ float warp_sum(float x) {
 #pragma unroll

@@ -115,6 +115,9 @@ std::atomic<long> g_mmvq_mma_launches{0};
 // The current device's SM count if it runs mmvq_iq3s_mma_kernel (int8 MMA with device code for it in this build),
 // else 0; per device
 int mmvq_mma_sms() {
+#if defined(__HIPCC__)
+    return 0;   // no tensor cores
+#endif
     static std::atomic<int> known[64];   // 0 unknown, -1 no, else the SM count
     int dev = 0;
     if (cudaGetDevice(&dev) != cudaSuccess || dev < 0 || dev >= 64) { (void) cudaGetLastError(); return 0; }

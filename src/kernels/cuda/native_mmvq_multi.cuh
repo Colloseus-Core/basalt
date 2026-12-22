@@ -247,6 +247,28 @@ struct IQ4XSTraits {
         return d * sumi;
     }
 };
+struct MiFP4Traits {
+    using Block = MiFP4Block;
+    static constexpr int DIV = 256, T = 8, KBY = 8, BPI = 4 * WARPS * WARP / 32;
+    __device__ static int kqs(int tid) { return 4 * (tid % 8); }
+    struct W { int2 v[4]; float dw; };
+    __device__ static W load(const Block* __restrict__ w, int iqs) {
+        W r;
+#pragma unroll
+        for (int j = 0; j < 4; ++j) r.v[j] = iq4_table_lookup(reinterpret_cast<const int*>(w->qs)[iqs + j]);
+        r.dw = mifp4_scale(w->e[iqs / 4]);
+        return r;
+    }
+    __device__ static float apply(const W& r, const Q81Block* __restrict__ x, int iqs) {
+        int sumi = 0;
+#pragma unroll
+        for (int j = 0; j < 4; ++j) {
+            sumi = DP4A(r.v[j].x, reinterpret_cast<const int*>(x[iqs / 4].qs)[j], sumi);
+            sumi = DP4A(r.v[j].y, reinterpret_cast<const int*>(x[iqs / 4].qs)[j + 4], sumi);
+        }
+        return r.dw * __low2float(x[iqs / 4].ds) * sumi;
+    }
+};
 // The four 32-element formats: `load` keeps the block pointer (their decode is a few integer ops) and `apply` is
 // the unchanged small_q8_dot. Their per-column cost is small; the win above is for the K and IQ formats.
 template<typename Weight, int Qi>

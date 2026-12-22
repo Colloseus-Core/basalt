@@ -379,10 +379,23 @@ __device__ __forceinline__ float iq4_xs_q8_dot(const IQ4XSBlock* __restrict__ w,
     return d * sumi;
 }
 
-// IQ4_XS generic MMVQ: QK=256, QI=32, VDR=4,16 blocks per iteration.
-template<bool SmallK>
+/// The same dot with miFP4's scale: exact in integers, then one product per 32 values.
+__device__ __forceinline__ float iq4_xs_q8_dot(const MiFP4Block* __restrict__ w,
+                                              const Q81Block* __restrict__ x, int iqs) {
+    int sumi = 0;
+#pragma unroll
+    for (int j = 0; j < 4; ++j) {
+        const int2 v = iq4_table_lookup(reinterpret_cast<const int*>(w->qs)[iqs + j]);
+        sumi = DP4A(v.x, reinterpret_cast<const int*>(x[iqs / 4].qs)[j], sumi);
+        sumi = DP4A(v.y, reinterpret_cast<const int*>(x[iqs / 4].qs)[j + 4], sumi);
+    }
+    return mifp4_scale(w->e[iqs / 4]) * __low2float(x[iqs / 4].ds) * sumi;
+}
+
+// IQ4_XS and miFP4 generic MMVQ: QK=256, QI=32, VDR=4,16 blocks per iteration.
+template<bool SmallK, typename Block>
 __launch_bounds__(WARPS * WARP, 1)
-__global__ void native_iq4_xs_mmvq_kernel(const IQ4XSBlock* __restrict__ w,
+__global__ void native_iq4_xs_mmvq_kernel(const Block* __restrict__ w,
                                          const Q81Block* __restrict__ x,
                                          float* __restrict__ y, int n_in, int n_out) {
     constexpr int ROWS = SmallK ? WARPS : 1;

@@ -27,6 +27,8 @@
 
 #pragma once
 
+#include "basalt/kernels/nv_asm.hpp"
+
 #include "native_mmvq_multi.cuh"
 
 #include "basalt/kernels/pdl.hpp"
@@ -72,16 +74,16 @@ static_assert(MAX_NCOLS * MvCfg<2>::R * 9 * 4 <= MvCfg<2>::SMEM && MAX_NCOLS * M
 
 #if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 800
 template<int N> __device__ __forceinline__ void mv_cp(void* dst, const void* src) {
-    asm volatile("cp.async.ca.shared.global [%0], [%1], %2;\n" ::"r"((unsigned) __cvta_generic_to_shared(dst)),
+    BASALT_NV_ASM_VOLATILE("cp.async.ca.shared.global [%0], [%1], %2;\n" ::"r"((unsigned) __cvta_generic_to_shared(dst)),
                  "l"(src), "n"(N) : "memory");
 }
-__device__ __forceinline__ void mv_commit() { asm volatile("cp.async.commit_group;\n" ::: "memory"); }
+__device__ __forceinline__ void mv_commit() { BASALT_NV_ASM_VOLATILE("cp.async.commit_group;\n" ::: "memory"); }
 template<int N> __device__ __forceinline__ void mv_wait() {
-    asm volatile("cp.async.wait_group %0;\n" ::"n"(N) : "memory");
+    BASALT_NV_ASM_VOLATILE("cp.async.wait_group %0;\n" ::"n"(N) : "memory");
 }
 // d = A (16 x 32 s8, row) * B (32 x 8 s8, col), C = 0: the exact int32 dots
 __device__ __forceinline__ void mv_mma(int (&d)[4], const uint32_t (&a)[4], uint32_t b0, uint32_t b1) {
-    asm("mma.sync.aligned.m16n8k32.row.col.s32.s8.s8.s32 {%0,%1,%2,%3}, {%4,%5,%6,%7}, {%8,%9}, {%10,%10,%10,%10};\n"
+    BASALT_NV_ASM("mma.sync.aligned.m16n8k32.row.col.s32.s8.s8.s32 {%0,%1,%2,%3}, {%4,%5,%6,%7}, {%8,%9}, {%10,%10,%10,%10};\n"
         : "=r"(d[0]), "=r"(d[1]), "=r"(d[2]), "=r"(d[3])
         : "r"(a[0]), "r"(a[1]), "r"(a[2]), "r"(a[3]), "r"(b0), "r"(b1), "r"(0));
 }
@@ -283,6 +285,9 @@ std::atomic<long> g_mmvq_mma_launches{0};
 // The current device's SM count if it runs native_iq4_xs_mma_kernel (int8 MMA, with
 // device code for it in this build), else 0; per device
 int mmvq_mma_sms() {
+#if defined(__HIPCC__)
+    return 0;   // no tensor cores
+#endif
     static std::atomic<int> known[64];   // 0 unknown, -1 no, else the SM count
     int dev = 0;
     if (cudaGetDevice(&dev) != cudaSuccess || dev < 0 || dev >= 64) {

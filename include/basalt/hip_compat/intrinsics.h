@@ -157,3 +157,4 @@ __device__ __forceinline__ void __syncwarp_basalt() { __builtin_amdgcn_fence(__A
 #define __reduce_max_sync(...) ::basalt::hip::reduce_max(__VA_ARGS__)
 #define __reduce_min_sync(...) ::basalt::hip::reduce_min(__VA_ARGS__)
 #define __reduce_or_sync(...) ::basalt::hip::reduce_or(__VA_ARGS__)
+#define __cvta_generic_to_shared(p) (__builtin_trap(), 0u)   // only NVIDIA assembly takes such an address

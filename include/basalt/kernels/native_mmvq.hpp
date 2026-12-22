@@ -128,6 +128,11 @@ void native_q3_k_mmvq(const void* weights, const void* x_q8_1, float* y,
 void native_iq4_xs_mmvq(const void* weights, const void* x_q8_1, float* y,
                        int n_in, int n_out, int ncols, void* stream);
 
+/// miFP4 v2 (GGUF type 145 of custom-quant): 136-byte blocks of 256 values, 8 logarithmic 8-bit scales then 4-bit IQ4_NL codes.
+constexpr int kNativeMiFP4 = 145;
+void native_mifp4_mmvq(const void* weights, const void* x_q8_1, float* y,
+                       int n_in, int n_out, int ncols, void* stream);
+
 void native_q4_k_mmvq(const void* weights, const void* x_q8_1, float* y,
                       int n_in, int n_out, int ncols, void* stream);
 
