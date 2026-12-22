@@ -20,6 +20,7 @@
 // LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 // OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 // SOFTWARE.
+#include "basalt/kernels/nv_asm.hpp"
 #include "basalt/kernels/router.hpp"
 
 #include "basalt/kernels/pdl.hpp"
@@ -126,7 +127,7 @@ router_early_3072_kernel(const float* __restrict__ x, const uint16_t* __restrict
 #pragma unroll
     for (int c = 0; c < 3; ++c) {
         const uint2* p = weights + threadIdx.x + kLogitThreads * c;
-        asm volatile("ld.global.v2.u32 {%0, %1}, [%2];" : "=r"(bits[c].x), "=r"(bits[c].y) : "l"(p) : "memory");
+        BASALT_NV_ASM_VOLATILE_OR((::basalt::hip::ldn(p, bits[c].x, bits[c].y)), "ld.global.v2.u32 {%0, %1}, [%2];" : "=r"(bits[c].x), "=r"(bits[c].y) : "l"(p) : "memory");
     }
     pdl_wait();
     pdl_launch_dependents();
@@ -386,13 +387,13 @@ __device__ void router_select_token(const float* __restrict__ logits, const floa
 // whole grid has finished, so it never sees a partial choice or projection.
 __device__ __forceinline__ float route_sum(float a, float b) {
     float v;
-    asm("add.rn.ftz.f32 %0, %1, %2;" : "=f"(v) : "f"(a), "f"(b));
+    BASALT_NV_ASM_OR(((v = (a) + (b))), "add.rn.ftz.f32 %0, %1, %2;" : "=f"(v) : "f"(a), "f"(b));
     return v;
 }
 
 __device__ __forceinline__ float route_mac(float a, float b, float c) {
     float v;
-    asm("fma.rn.ftz.f32 %0, %1, %2, %3;" : "=f"(v) : "f"(a), "f"(b), "f"(c));
+    BASALT_NV_ASM_OR(((v = fmaf((a), (b), (c)))), "fma.rn.ftz.f32 %0, %1, %2, %3;" : "=f"(v) : "f"(a), "f"(b), "f"(c));
     return v;
 }
 

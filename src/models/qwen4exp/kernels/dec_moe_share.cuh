@@ -4,6 +4,7 @@
 // brings before it.
 #pragma once
 
+#include "basalt/kernels/nv_asm.hpp"
 #include "dec_moe_ring.cuh"
 
 #include "basalt/models/qwen4exp/kernels/dec_moe.hpp"
@@ -63,14 +64,14 @@ struct DmTmaShared {
 
 __device__ __forceinline__ uint32_t dm_smem(const void* p) { return (uint32_t) __cvta_generic_to_shared(p); }
 __device__ __forceinline__ void dm_bulk(void* dst, const void* src, uint32_t bytes, unsigned long long* bar) {
-    asm volatile("mbarrier.arrive.expect_tx.shared::cta.b64 _, [%0], %1;" :: "r"(dm_smem(bar)), "r"(bytes) : "memory");
-    asm volatile("cp.async.bulk.shared::cta.global.mbarrier::complete_tx::bytes [%0], [%1], %2, [%3];"
+    BASALT_NV_ASM_VOLATILE("mbarrier.arrive.expect_tx.shared::cta.b64 _, [%0], %1;" :: "r"(dm_smem(bar)), "r"(bytes) : "memory");
+    BASALT_NV_ASM_VOLATILE("cp.async.bulk.shared::cta.global.mbarrier::complete_tx::bytes [%0], [%1], %2, [%3];"
                  :: "r"(dm_smem(dst)), "l"(src), "r"(bytes), "r"(dm_smem(bar)) : "memory");
 }
 __device__ __forceinline__ void dm_bar_wait(unsigned long long* bar, uint32_t parity) {
     uint32_t ok = 0;
     while (!ok)
-        asm volatile("{ .reg .pred p; mbarrier.try_wait.parity.shared::cta.b64 p, [%1], %2; selp.u32 %0, 1, 0, p; }"
+        BASALT_NV_ASM_VOLATILE("{ .reg .pred p; mbarrier.try_wait.parity.shared::cta.b64 p, [%1], %2; selp.u32 %0, 1, 0, p; }"
                      : "=r"(ok) : "r"(dm_smem(bar)), "r"(parity) : "memory");
 }
 
@@ -109,7 +110,7 @@ __device__ int dm_experts_tma(DmTmaShared& sm, int ng, const block_q8_1* __restr
         if (k > 0) __syncthreads();              // stage (k - 1) is consumed: refill it
         if (tid == 0) {
             // the warps read the stage with generic loads; the refill is an async-proxy write
-            asm volatile("fence.proxy.async.shared::cta;" ::: "memory");
+            BASALT_NV_ASM_VOLATILE("fence.proxy.async.shared::cta;" ::: "memory");
             issue(k + kTmaStages - 1);
         }
         const int st = (base + k) % kTmaStages;
@@ -158,8 +159,8 @@ __device__ int dm_experts_tma(DmTmaShared& sm, int ng, const block_q8_1* __restr
 __device__ __forceinline__ void dm_bars_init(DmTmaShared& sm) {
     if (threadIdx.x == 0) {
         for (int i = 0; i < kTmaStages; ++i)
-            asm volatile("mbarrier.init.shared::cta.b64 [%0], 1;" :: "r"(dm_smem(&sm.bar[i])) : "memory");
-        asm volatile("fence.mbarrier_init.release.cluster;" ::: "memory");
+            BASALT_NV_ASM_VOLATILE("mbarrier.init.shared::cta.b64 [%0], 1;" :: "r"(dm_smem(&sm.bar[i])) : "memory");
+        BASALT_NV_ASM_VOLATILE("fence.mbarrier_init.release.cluster;" ::: "memory");
     }
 }
 
@@ -246,7 +247,7 @@ __global__ void __launch_bounds__(256) dm_gu_kernel(const DmPlan* __restrict__ p
                                                     NativeExpertLayout L, float* __restrict__ gate, float* __restrict__ up) {
     const int ng = plan->counts[0];
     if ((int) blockIdx.y >= ng) return;
-    __shared__ alignas(16) uint32_t s_grid_buf[IqGridWords<TG, STAGE_GRID>::value];
+    __shared__ __align__(16) uint32_t s_grid_buf[IqGridWords<TG, STAGE_GRID>::value];
     const uint32_t* s_grid = stage_iq_grid<TG, STAGE_GRID>(s_grid_buf, threadIdx.x, 256);
     const int warp = threadIdx.x >> 5, lane = threadIdx.x & 31;
     const int row0 = blockIdx.x * (GU_ROWS * NR) + warp;

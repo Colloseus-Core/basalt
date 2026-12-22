@@ -2,6 +2,7 @@
 // the a/b gates, the step commit with its device-counter, lazy and segmented forms, and the step norms.
 #pragma once
 
+#include "basalt/kernels/nv_asm.hpp"
 #include "verify_kernels_common.cuh"
 
 #include "basalt/kernels/gdn_commit.cuh"
@@ -239,15 +240,15 @@ __device__ __forceinline__ uint32_t* ctl_word(CommitCtl* c, int set, int which) 
 }
 __device__ __forceinline__ uint32_t ld_acquire(const uint32_t* p) {
     uint32_t v;
-    asm volatile("ld.acquire.gpu.global.u32 %0, [%1];" : "=r"(v) : "l"(p) : "memory");
+    BASALT_NV_ASM_VOLATILE_OR((::basalt::hip::ld_acquire<uint32_t>(v, p)), "ld.acquire.gpu.global.u32 %0, [%1];" : "=r"(v) : "l"(p) : "memory");
     return v;
 }
 __device__ __forceinline__ void st_release(uint32_t* p, uint32_t v) {
-    asm volatile("st.release.gpu.global.u32 [%0], %1;" ::"l"(p), "r"(v) : "memory");
+    BASALT_NV_ASM_VOLATILE_OR((::basalt::hip::st_release<uint32_t>(p, v)), "st.release.gpu.global.u32 [%0], %1;" ::"l"(p), "r"(v) : "memory");
 }
 __device__ __forceinline__ unsigned long long globaltimer() {
     unsigned long long t;
-    asm volatile("mov.u64 %0, %%globaltimer;" : "=l"(t));
+    BASALT_NV_ASM_VOLATILE_OR(((t = ::basalt::hip::global_ns())), "mov.u64 %0, %%globaltimer;" : "=l"(t));
     return t;
 }
 // Block-wide wait until *p == want, bounded (wait_abort.hpp): a commit that never ran sets the abort word and the
@@ -477,7 +478,7 @@ __global__ void __launch_bounds__(32 * RG) gdn_commit_lazy_kernel(GdnCommitLayer
             const uint64_t take = min(min(o1 - o, pf.n[r] - ro), (uint64_t) 32768);
             const char* src = (const char*) pf.p[r] + ro;
             if (take >= 16) {
-                asm volatile("cp.async.bulk.prefetch.L2.global [%0], %1;" ::"l"(src), "r"((unsigned) (take & ~15ull)) : "memory");
+                BASALT_NV_ASM_VOLATILE_OR((0), "cp.async.bulk.prefetch.L2.global [%0], %1;" ::"l"(src), "r"((unsigned) (take & ~15ull)) : "memory");
                 last = src + (take & ~15ull) - 16;
             }
             o += take;

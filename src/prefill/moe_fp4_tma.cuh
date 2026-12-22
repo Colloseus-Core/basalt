@@ -2,6 +2,7 @@
 // consumer warps, the tensor maps, the persistent task walk and the launch.
 #pragma once
 
+#include "basalt/kernels/nv_asm.hpp"
 #include "moe_fp4_common.cuh"
 
 #include <cuda.h>
@@ -84,10 +85,10 @@ struct Args {
 };
 
 __device__ __forceinline__ void mbar_init(uint64_t* b, uint32_t n) {
-    asm volatile("mbarrier.init.shared::cta.b64 [%0], %1;" ::"r"(smem_addr(b)), "r"(n) : "memory");
+    BASALT_NV_ASM_VOLATILE("mbarrier.init.shared::cta.b64 [%0], %1;" ::"r"(smem_addr(b)), "r"(n) : "memory");
 }
 __device__ __forceinline__ void mbar_wait(uint64_t* b, uint32_t phase) {
-    asm volatile("{\n.reg .pred done;\nwait_loop_%=:\n"
+    BASALT_NV_ASM_VOLATILE("{\n.reg .pred done;\nwait_loop_%=:\n"
                  "mbarrier.try_wait.parity.shared::cta.b64 done, [%0], %1, %2;\n"
                  "@done bra wait_done_%=;\nbra wait_loop_%=;\nwait_done_%=:\n}\n"
                  :
@@ -95,24 +96,24 @@ __device__ __forceinline__ void mbar_wait(uint64_t* b, uint32_t phase) {
                  : "memory");
 }
 __device__ __forceinline__ void mbar_arrive(uint64_t* b) {
-    asm volatile("mbarrier.arrive.shared::cta.b64 _, [%0];" ::"r"(smem_addr(b)) : "memory");
+    BASALT_NV_ASM_VOLATILE("mbarrier.arrive.shared::cta.b64 _, [%0];" ::"r"(smem_addr(b)) : "memory");
 }
 __device__ __forceinline__ void mbar_expect_tx(uint64_t* b, uint32_t bytes) {
-    asm volatile("mbarrier.arrive.expect_tx.shared::cta.b64 _, [%0], %1;" ::"r"(smem_addr(b)), "r"(bytes) : "memory");
+    BASALT_NV_ASM_VOLATILE("mbarrier.arrive.expect_tx.shared::cta.b64 _, [%0], %1;" ::"r"(smem_addr(b)), "r"(bytes) : "memory");
 }
 // the barrier's arrival once every cp.async this thread issued has landed
 __device__ __forceinline__ void cp_arrive(uint64_t* b) {
-    asm volatile("cp.async.mbarrier.arrive.noinc.shared::cta.b64 [%0];" ::"r"(smem_addr(b)) : "memory");
+    BASALT_NV_ASM_VOLATILE("cp.async.mbarrier.arrive.noinc.shared::cta.b64 [%0];" ::"r"(smem_addr(b)) : "memory");
 }
 __device__ __forceinline__ void tma_load_2d(void* dst, const CUtensorMap* map, int c0, int c1, uint64_t* bar) {
-    asm volatile("cp.async.bulk.tensor.2d.shared::cta.global.tile.mbarrier::complete_tx::bytes [%0], [%1, {%2, %3}], [%4];"
+    BASALT_NV_ASM_VOLATILE("cp.async.bulk.tensor.2d.shared::cta.global.tile.mbarrier::complete_tx::bytes [%0], [%1, {%2, %3}], [%4];"
                  :
                  : "r"(smem_addr(dst)), "l"(map), "r"(c0), "r"(c1), "r"(smem_addr(bar))
                  : "memory");
 }
 
 // A stage's generic-proxy reads ordered before its async-proxy refill
-__device__ __forceinline__ void fence_reads() { asm volatile("fence.proxy.async.shared::cta;" ::: "memory"); }
+__device__ __forceinline__ void fence_reads() { BASALT_NV_ASM_VOLATILE("fence.proxy.async.shared::cta;" ::: "memory"); }
 
 template <bool GATE>
 __global__ __launch_bounds__(Shape<GATE>::threads, 1) void kernel(const __grid_constant__ Maps maps,
@@ -133,7 +134,7 @@ __global__ __launch_bounds__(Shape<GATE>::threads, 1) void kernel(const __grid_c
             mbar_init(full + s, 33);   // the producer's 32 cp.async arrivals and the TMA bytes' arrival
             mbar_init(empty + s, S::warps);
         }
-        asm volatile("fence.mbarrier_init.release.cluster;" ::: "memory");
+        BASALT_NV_ASM_VOLATILE("fence.mbarrier_init.release.cluster;" ::: "memory");
     }
     __syncthreads();
     const int warp = threadIdx.x >> 5, lane = threadIdx.x & 31;

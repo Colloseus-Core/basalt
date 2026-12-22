@@ -2,6 +2,7 @@
 // sequences: the seg kernel and the rg kernel.
 #pragma once
 
+#include "basalt/kernels/nv_asm.hpp"
 #include "qsa_select_common.cuh"
 
 #include "basalt/kernels/pdl.hpp"
@@ -40,11 +41,11 @@ struct XorTree<C, 0> {
 };
 
 __device__ __forceinline__ void cp_async16(void* dst, const void* src) {
-    asm volatile("cp.async.cg.shared.global [%0], [%1], 16;\n" ::"r"((unsigned) __cvta_generic_to_shared(dst)), "l"(src) : "memory");
+    BASALT_NV_ASM_VOLATILE_OR((::basalt::hip::cp_async((unsigned) __cvta_generic_to_shared(dst), src, 16)), "cp.async.cg.shared.global [%0], [%1], 16;\n" ::"r"((unsigned) __cvta_generic_to_shared(dst)), "l"(src) : "memory");
 }
-__device__ __forceinline__ void cp_async_commit() { asm volatile("cp.async.commit_group;\n" ::: "memory"); }
+__device__ __forceinline__ void cp_async_commit() { BASALT_NV_ASM_VOLATILE_OR((0), "cp.async.commit_group;\n" ::: "memory"); }
 template <int N>
-__device__ __forceinline__ void cp_async_wait() { asm volatile("cp.async.wait_group %0;\n" ::"n"(N) : "memory"); }
+__device__ __forceinline__ void cp_async_wait() { BASALT_NV_ASM_VOLATILE_OR((0), "cp.async.wait_group %0;\n" ::"n"(N) : "memory"); }
 
 // Block scores over rows of different sequences: contiguous rows belonging to one slot (up to MQS queries per
 // sub-segment) share one streaming pass over that slot's pooled keys and reduce through XorTree, bit for bit

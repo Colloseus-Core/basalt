@@ -1,4 +1,5 @@
 // src/models/qwen4exp/kernels/kv_stream.cu - see include/basalt/models/qwen4exp/kernels/kv_stream.hpp.
+#include "basalt/kernels/nv_asm.hpp"
 #include "basalt/core/device_copy.hpp"
 #include "basalt/kernels/pdl.hpp"
 #include "basalt/kernels/wait_abort.hpp"
@@ -646,7 +647,7 @@ namespace {
 
 __device__ __forceinline__ unsigned long long disk_gtimer_ns() {
     unsigned long long t;
-    asm volatile("mov.u64 %0, %%globaltimer;" : "=l"(t));
+    BASALT_NV_ASM_VOLATILE_OR(((t = ::basalt::hip::global_ns())), "mov.u64 %0, %%globaltimer;" : "=l"(t));
     return t;
 }
 

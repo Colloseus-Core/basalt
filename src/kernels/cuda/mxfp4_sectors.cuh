@@ -1,4 +1,5 @@
 #pragma once
+#include "basalt/kernels/nv_asm.hpp"
 namespace basalt::kernels {
 namespace {
 // Each half warp reads either or both 32-byte halves for 16 pairs of outputs.
@@ -6,7 +7,7 @@ namespace {
 // order. The zero input still contributes a zero integer product.
 __device__ __forceinline__ int sector_load(const unsigned short* p, int active) {
     int q = 0;
-    asm("{ .reg .pred take; setp.ne.b32 take, %1, 0; @take ld.global.cg.u16 %0, [%2]; }" : "+r"(q) : "r"(active), "l"(p));
+    BASALT_NV_ASM_OR((((active) != 0 ? ::basalt::hip::ld<uint16_t>(q, p) : (void) 0)), "{ .reg .pred take; setp.ne.b32 take, %1, 0; @take ld.global.cg.u16 %0, [%2]; }" : "+r"(q) : "r"(active), "l"(p));
     return q;
 }
 
@@ -84,7 +85,7 @@ __global__ void __launch_bounds__(512, 2)
                 float* __restrict__ out) {
     __shared__ float partial[3 * 1024];
     // All 32 outputs share each quantized input strip.
-    __shared__ alignas(16) uint8_t staged[3 * 4608];
+    __shared__ __align__(16) uint8_t staged[3 * 4608];
     const auto* xs = reinterpret_cast<const block_q8_1*>(staged);
     pdl_wait();
     for (int g = blockIdx.y; g < *ng; g += gridDim.y) {

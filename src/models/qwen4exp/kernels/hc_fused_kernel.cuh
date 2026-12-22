@@ -3,6 +3,7 @@
 // FZ_DEV_ONLY).
 #pragma once
 
+#include "basalt/kernels/nv_asm.hpp"
 #include "hc_fused_common.cuh"
 #include "hc_fused_i8.cuh"
 #include "hc_fused_prims.cuh"
@@ -115,7 +116,7 @@ __global__ void __launch_bounds__(THREADS, 1) hc_fused_kernel(const __grid_const
                 qpeek = *reinterpret_cast<const volatile unsigned*>(&sy->q.v);
                 while (ld_acquire(&sy->down.v) < (unsigned) CN_ND) {}
                 if (lst) {
-                    asm volatile("fence.proxy.async;" ::: "memory");
+                    BASALT_NV_ASM_VOLATILE("fence.proxy.async;" ::: "memory");
                     mbar_expect_tx(&lbar, lst_p + lst_s);
                     bulk_g2s(lsm, L.cnp, lst_p, &lbar);
                     bulk_g2s(lsm + T * CN_HS * CN_ROWS, L.cns, lst_s, &lbar);

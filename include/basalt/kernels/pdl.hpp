@@ -51,6 +51,7 @@ private:
 }  // namespace basalt::kernels
 
 #if defined(__CUDACC__)
+#include "basalt/kernels/nv_asm.hpp"
 #include <cuda_runtime.h>
 
 #if defined(CUDART_VERSION) && CUDART_VERSION >= 12030
@@ -64,7 +65,7 @@ namespace basalt::kernels {
 
 __device__ __forceinline__ void pdl_wait() {
 #if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 900
-    asm volatile("griddepcontrol.wait;" ::: "memory");
+    BASALT_NV_ASM_VOLATILE_OR((0), "griddepcontrol.wait;" ::: "memory");
 #endif
 }
 
@@ -72,7 +73,7 @@ __device__ __forceinline__ void pdl_wait() {
 /// called it or exited.  Scheduling only: the dependent still reads this grid's results after its pdl_wait().
 __device__ __forceinline__ void pdl_launch_dependents() {
 #if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 900
-    asm volatile("griddepcontrol.launch_dependents;" ::: "memory");
+    BASALT_NV_ASM_VOLATILE_OR((0), "griddepcontrol.launch_dependents;" ::: "memory");
 #endif
 }
 

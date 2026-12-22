@@ -4,6 +4,7 @@
 // brings before it.
 #pragma once
 
+#include "basalt/kernels/nv_asm.hpp"
 #include "dec_moe_rows.cuh"
 
 #include "basalt/models/qwen4exp/kernels/dec_moe.hpp"
@@ -54,7 +55,7 @@ struct DmWatch {
 
 __device__ __forceinline__ unsigned long long dm_now() {
     unsigned long long t;
-    asm volatile("mov.u64 %0, %%globaltimer;" : "=l"(t));
+    BASALT_NV_ASM_VOLATILE_OR(((t = ::basalt::hip::global_ns())), "mov.u64 %0, %%globaltimer;" : "=l"(t));
     return t;
 }
 

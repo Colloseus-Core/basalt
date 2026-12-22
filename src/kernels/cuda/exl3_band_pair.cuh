@@ -4,6 +4,7 @@
 // zero-spill (STACK:0) across both NARROW (nc <= 4) and 1-pass WIDE (nc = 5..8) paths for all 21 PAIR1 rates.
 #pragma once
 
+#include "basalt/kernels/nv_asm.hpp"
 #include "exl3_rows.cuh"
 
 #include "basalt/kernels/pdl.hpp"
@@ -20,7 +21,7 @@ namespace {
 __device__ __forceinline__ void cp_async_cg_16(void* smem_ptr, const void* glob_ptr) {
 #if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 800
     const unsigned smem_addr = (unsigned) __cvta_generic_to_shared(smem_ptr);
-    asm volatile("cp.async.cg.shared.global [%0], [%1], 16;\n" :: "r"(smem_addr), "l"(glob_ptr));
+    BASALT_NV_ASM_VOLATILE_OR((::basalt::hip::cp_async(smem_addr, glob_ptr, 16)), "cp.async.cg.shared.global [%0], [%1], 16;\n" :: "r"(smem_addr), "l"(glob_ptr));
 #else
     *(uint4*) smem_ptr = __ldg((const uint4*) glob_ptr);
 #endif
@@ -28,14 +29,14 @@ __device__ __forceinline__ void cp_async_cg_16(void* smem_ptr, const void* glob_
 
 __device__ __forceinline__ void cp_async_commit() {
 #if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 800
-    asm volatile("cp.async.commit_group;\n" ::: "memory");
+    BASALT_NV_ASM_VOLATILE_OR((0), "cp.async.commit_group;\n" ::: "memory");
 #endif
 }
 
 template<int N_WAIT>
 __device__ __forceinline__ void cp_async_wait() {
 #if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 800
-    asm volatile("cp.async.wait_group %0;\n" :: "n"(N_WAIT) : "memory");
+    BASALT_NV_ASM_VOLATILE_OR((0), "cp.async.wait_group %0;\n" :: "n"(N_WAIT) : "memory");
 #endif
 }
 

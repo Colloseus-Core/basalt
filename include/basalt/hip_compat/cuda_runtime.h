@@ -17,7 +17,7 @@
 #ifdef __noinline__
 #undef __noinline__          // breaks libstdc++'s attribute names
 #endif
-#ifndef __CUDACC__
+#if defined(__HIP__) && !defined(__CUDACC__)   // host-only C++ files see it undefined, as with nvcc
 #define __CUDACC__ 1         // after HIP's headers, which read it as "NVIDIA platform"
 #endif
 #ifndef __forceinline__
@@ -50,4 +50,33 @@ inline hipError_t cudaFuncGetAttributes(hipFuncAttributes* out, F* kernel) {
 __device__ __forceinline__ void cudaGridDependencySynchronize() {}
 __device__ __forceinline__ void cudaTriggerProgrammaticLaunchCompletion() {}
 
+#if defined(__HIP__)
 #include "intrinsics.h"
+#endif
+#include "e4m3.h"
+#if defined(__HIP__)
+#include "asm_equiv.h"
+#endif
+#include "launch.h"
+
+#if defined(__HIP__)
+using __nv_bfloat16 = __hip_bfloat16;
+using __nv_bfloat162 = __hip_bfloat162;
+__host__ __device__ __forceinline__ __hip_bfloat16 __float2bfloat16_rn(float v) {
+    const unsigned short b = (unsigned short) basalt::hip::bf16_bits(v);
+    __hip_bfloat16 r;
+    __builtin_memcpy(&r, &b, 2);
+    return r;
+}
+__host__ __device__ __forceinline__ __hip_bfloat162 __floats2bfloat162_rn(float lo, float hi) {
+    const unsigned b = basalt::hip::bf16x2(hi, lo);
+    __hip_bfloat162 r;
+    __builtin_memcpy(&r, &b, 4);
+    return r;
+}
+
+__host__ __device__ __forceinline__ __half2 __hmax2(__half2 a, __half2 b) {   // a NaN loses, as in CUDA
+    const float2 x = __half22float2(a), y = __half22float2(b);
+    return __floats2half2_rn(fmaxf(x.x, y.x), fmaxf(x.y, y.y));
+}
+#endif

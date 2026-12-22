@@ -46,13 +46,13 @@ __device__ __forceinline__ int head_of_lane(int lane) {
 
 __device__ __forceinline__ void cp_async16(void* smem, const void* gmem) {
     const unsigned s = (unsigned) __cvta_generic_to_shared(smem);
-    asm volatile("cp.async.cg.shared.global [%0], [%1], 16;\n" ::"r"(s), "l"(gmem));
+    BASALT_NV_ASM_VOLATILE_OR((::basalt::hip::cp_async(s, gmem, 16)), "cp.async.cg.shared.global [%0], [%1], 16;\n" ::"r"(s), "l"(gmem));
 }
 __device__ __forceinline__ void cp_async8(void* smem, const void* gmem) {
     const unsigned s = (unsigned) __cvta_generic_to_shared(smem);
-    asm volatile("cp.async.ca.shared.global [%0], [%1], 8;\n" ::"r"(s), "l"(gmem));
+    BASALT_NV_ASM_VOLATILE_OR((::basalt::hip::cp_async(s, gmem, 8)), "cp.async.ca.shared.global [%0], [%1], 8;\n" ::"r"(s), "l"(gmem));
 }
-__device__ __forceinline__ void cp_async_wait_all() { asm volatile("cp.async.commit_group;\ncp.async.wait_group 0;\n" ::); }
+__device__ __forceinline__ void cp_async_wait_all() { BASALT_NV_ASM_VOLATILE_OR((0), "cp.async.commit_group;\ncp.async.wait_group 0;\n" ::); }
 
 // Shared chunk rows hold the pool's fp16, int8 or packed Q4_0 data. Only int8 stages separate scales.
 template <int KV_MODE> struct ChunkSmem {
@@ -320,7 +320,7 @@ __device__ __forceinline__ void attn_chunk_dev(const AttnArgs& a, int chunk, int
 // sigmoid gate with the fast-math sequence native_qsa_gate_apply compiles to
 __device__ __forceinline__ float gate_fast(float x, float raw) {
     float y;
-    asm("{\n\t.reg .f32 t, e, d, r;\n\t"
+    BASALT_NV_ASM("{\n\t.reg .f32 t, e, d, r;\n\t"
         "mul.ftz.f32 t, %2, 0fBFB8AA3B;\n\t"
         "ex2.approx.ftz.f32 e, t;\n\t"
         "add.ftz.f32 d, e, 0f3F800000;\n\t"

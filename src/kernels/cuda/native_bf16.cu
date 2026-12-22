@@ -1,3 +1,4 @@
+#include "basalt/kernels/nv_asm.hpp"
 #include "basalt/kernels/bf16_gemv.hpp"
 #include "basalt/kernels/bf16_bits.hpp"
 #include "basalt/kernels/pdl.hpp"
@@ -103,7 +104,7 @@ __global__ void bf16_f32_mmvf_kernel(const float* __restrict__ x, const uint16_t
     const int npairs = n_in / 2;
     const uint32_t first_weight = t < npairs ? weights2[t] : 0u;
     for (int pair = t + BLOCK_SIZE; pair < npairs; pair += BLOCK_SIZE)
-        asm volatile("prefetch.global.L2 [%0];" ::"l"(weights2 + pair));
+        BASALT_NV_ASM_VOLATILE_OR((0), "prefetch.global.L2 [%0];" ::"l"(weights2 + pair));
     pdl_wait();
     __shared__ float partials[32];
     if constexpr (BLOCK_SIZE > 32) {
@@ -351,7 +352,7 @@ __global__ void bf16_f32_mmvf_pair_kernel(const float* __restrict__ x, int64_t l
     for (int r = 0; r < R; ++r) {
         first_weight[r] = t < npairs ? wr[r][t] : 0u;
         for (int pair = t + BLOCK_SIZE; pair < npairs; pair += BLOCK_SIZE)
-            asm volatile("prefetch.global.L2 [%0];" ::"l"(wr[r] + pair));
+            BASALT_NV_ASM_VOLATILE_OR((0), "prefetch.global.L2 [%0];" ::"l"(wr[r] + pair));
     }
     pdl_wait();
     float acc[R][NT];
@@ -418,7 +419,7 @@ __global__ void __launch_bounds__(BS, NT * PPT > 24 ? 1 : 2)
         const uintptr_t lo = (base + 15) & ~(uintptr_t) 15;
         const uintptr_t hi_end = end & ~(uintptr_t) 15;
         if (hi_end > lo)
-            asm volatile("cp.async.bulk.prefetch.L2.global [%0], %1;" ::"l"(lo), "r"((uint32_t) (hi_end - lo)) : "memory");
+            BASALT_NV_ASM_VOLATILE_OR((0), "cp.async.bulk.prefetch.L2.global [%0], %1;" ::"l"(lo), "r"((uint32_t) (hi_end - lo)) : "memory");
     }
     pdl_wait();
     const int k0 = blockIdx.y * NT;

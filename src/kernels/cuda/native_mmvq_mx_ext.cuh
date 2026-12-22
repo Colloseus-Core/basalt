@@ -2,6 +2,7 @@
 // and 32-column packed-activation MXFP8 GEMV (single weight read across all 32 verify columns).
 // Included inside basalt::kernels' anonymous namespace in native_mmvq_mx.cu.
 #pragma once
+#include "basalt/kernels/nv_asm.hpp"
 
 // A 16-output tile holds 512 code bytes per 32 inputs followed by 16 scale bytes per 32 inputs.
 // Each 32-bit word pairs two inputs for output g (low 16) and output g+8 (high 16).
@@ -34,7 +35,7 @@ __global__ void pair_layout(const uint8_t* __restrict__ src, uint8_t* __restrict
 
 __device__ __forceinline__ unsigned conditional_word(const unsigned* p, unsigned mask) {
     unsigned value = 0;
-    asm("{ .reg .pred active; setp.ne.b32 active,%1,0; @active ld.global.cg.b32 %0,[%2]; }"
+    BASALT_NV_ASM_OR((((mask) != 0 ? ::basalt::hip::ld<uint32_t>(value, p) : (void) 0)), "{ .reg .pred active; setp.ne.b32 active,%1,0; @active ld.global.cg.b32 %0,[%2]; }"
         : "+r"(value) : "r"(mask), "l"(p));
     return value;
 }

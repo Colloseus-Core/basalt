@@ -1,5 +1,6 @@
 // src/models/qwen4exp/kernels/pk_moe.cu - see include/basalt/models/qwen4exp/kernels/pk_moe.hpp.  On dec_moe.cuh's device code: it runs that
 // file's gate/up items (gu2::pair), SwiGLU (dm_swiglu_q8) and down items (dm_down_item).
+#include "basalt/kernels/nv_asm.hpp"
 #include "dec_moe_prelude.cuh"
 #include "basalt/models/qwen4exp/kernels/pk_moe.hpp"
 #include "basalt/log.hpp"
@@ -25,7 +26,7 @@ struct PkShared {
 // optional stage stamps (PkMoeArgs::trace): device nanosecond clock folded into min/max/sum slots
 __device__ __forceinline__ unsigned long long pk_now() {
     unsigned long long t;
-    asm volatile("mov.u64 %0, %globaltimer;" : "=l"(t));
+    BASALT_NV_ASM_VOLATILE_OR(((t = ::basalt::hip::global_ns())), "mov.u64 %0, %globaltimer;" : "=l"(t));
     return t;
 }
 __device__ __forceinline__ void pk_tmin(unsigned long long* t, int slot) { atomicMin(t + slot, pk_now()); }
@@ -33,19 +34,19 @@ __device__ __forceinline__ void pk_tmax(unsigned long long* t, int slot) { atomi
 
 __device__ __forceinline__ unsigned int ld_acquire_gpu(const unsigned int* p) {
     unsigned int v;
-    asm volatile("ld.acquire.gpu.global.u32 %0, [%1];" : "=r"(v) : "l"(p) : "memory");
+    BASALT_NV_ASM_VOLATILE_OR((::basalt::hip::ld_acquire<uint32_t>(v, p)), "ld.acquire.gpu.global.u32 %0, [%1];" : "=r"(v) : "l"(p) : "memory");
     return v;
 }
 __device__ __forceinline__ void st_release_gpu(unsigned int* p, unsigned int v) {
-    asm volatile("st.release.gpu.global.u32 [%0], %1;" ::"l"(p), "r"(v) : "memory");
+    BASALT_NV_ASM_VOLATILE_OR((::basalt::hip::st_release<uint32_t>(p, v)), "st.release.gpu.global.u32 [%0], %1;" ::"l"(p), "r"(v) : "memory");
 }
 __device__ __forceinline__ void red_release_add_gpu(unsigned int* p, unsigned int v) {
-    asm volatile("red.release.gpu.global.add.u32 [%0], %1;" ::"l"(p), "r"(v) : "memory");
+    BASALT_NV_ASM_VOLATILE_OR((::basalt::hip::add_release(p, v)), "red.release.gpu.global.add.u32 [%0], %1;" ::"l"(p), "r"(v) : "memory");
 }
 
 __device__ __forceinline__ unsigned int pk_arrive(unsigned int* p) {
     unsigned int v;
-    asm volatile("atom.acq_rel.gpu.global.add.u32 %0, [%1], 1;" : "=r"(v) : "l"(p) : "memory");
+    BASALT_NV_ASM_VOLATILE_OR(((v = ::basalt::hip::add_acq_rel(p, 1u))), "atom.acq_rel.gpu.global.add.u32 %0, [%1], 1;" : "=r"(v) : "l"(p) : "memory");
     return v;
 }
 
@@ -120,7 +121,7 @@ __global__ void __launch_bounds__(256, 2) pk_moe_kernel(PkMoeArgs a, NativeExper
     if (tr) { pk_tmin(tr, PK_T_ENTRY_MIN); pk_tmax(tr, PK_T_ENTRY_MAX); }
     const uint32_t* s_grid = gu2::stage_grid<TG>(sm.grid, tid);
     if (tid == 0 && (int) blockIdx.x * 16 < a.n_expert)   // the layer's table into L2
-        asm volatile("prefetch.global.L2 [%0];" ::"l"(a.ptab + blockIdx.x * 16));
+        BASALT_NV_ASM_VOLATILE_OR((0), "prefetch.global.L2 [%0];" ::"l"(a.ptab + blockIdx.x * 16));
     pdl_wait();
     if (tr) { pk_tmin(tr, PK_T_WAIT_MIN); pk_tmax(tr, PK_T_WAIT_MAX); }
     pk_plan(sm, a, tid);

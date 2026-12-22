@@ -5,6 +5,7 @@
 // src/core/pdl.cuh, src/ops/common/host/launch.h.
 #pragma once
 
+#include "basalt/kernels/nv_asm.hpp"
 #include "basalt/log.hpp"
 #include <cuda.h>
 #include <cuda_bf16.h>
@@ -65,7 +66,7 @@ __device__ __forceinline__ void store_vec(T* ptr, V value) {
 
 __device__ __forceinline__ uint4 streaming_load(const uint4* input) {
     uint4 value;
-    asm volatile("ld.global.cs.v4.u32 {%0,%1,%2,%3}, [%4];"
+    BASALT_NV_ASM_VOLATILE_OR((::basalt::hip::ldn(input, value.x, value.y, value.z, value.w)), "ld.global.cs.v4.u32 {%0,%1,%2,%3}, [%4];"
                  : "=r"(value.x), "=r"(value.y), "=r"(value.z), "=r"(value.w)
                  : "l"(input));
     return value;
@@ -77,7 +78,7 @@ __device__ __forceinline__ unsigned smem_addr(const void* ptr) {
 
 __device__ __forceinline__ std::uint64_t l2_retained_policy() {
     std::uint64_t policy;
-    asm volatile("createpolicy.fractional.L2::evict_last.L2::evict_unchanged.b64 %0, 1.0;" : "=l"(policy));
+    BASALT_NV_ASM_VOLATILE("createpolicy.fractional.L2::evict_last.L2::evict_unchanged.b64 %0, 1.0;" : "=l"(policy));
     return policy;
 }
 
@@ -97,18 +98,18 @@ __device__ __forceinline__ unsigned char* shared_storage() {
 // ---- mma ----------------------------------------------------------------------------------------------------------
 
 __device__ __forceinline__ void ldmatrix_x2(unsigned& r0, unsigned& r1, unsigned addr) {
-    asm volatile("ldmatrix.sync.aligned.m8n8.x2.shared.b16 {%0,%1}, [%2];\n" : "=r"(r0), "=r"(r1) : "r"(addr));
+    BASALT_NV_ASM_VOLATILE("ldmatrix.sync.aligned.m8n8.x2.shared.b16 {%0,%1}, [%2];\n" : "=r"(r0), "=r"(r1) : "r"(addr));
 }
 
 __device__ __forceinline__ void ldmatrix_x4(unsigned& r0, unsigned& r1, unsigned& r2, unsigned& r3, unsigned addr) {
-    asm volatile("ldmatrix.sync.aligned.m8n8.x4.shared.b16 {%0,%1,%2,%3}, [%4];\n"
+    BASALT_NV_ASM_VOLATILE("ldmatrix.sync.aligned.m8n8.x4.shared.b16 {%0,%1,%2,%3}, [%4];\n"
                  : "=r"(r0), "=r"(r1), "=r"(r2), "=r"(r3)
                  : "r"(addr));
 }
 
 __device__ __forceinline__ void mma_bf16(float& c0, float& c1, float& c2, float& c3, unsigned a0, unsigned a1,
                                          unsigned a2, unsigned a3, unsigned b0, unsigned b1) {
-    asm volatile("mma.sync.aligned.m16n8k16.row.col.f32.bf16.bf16.f32 "
+    BASALT_NV_ASM_VOLATILE("mma.sync.aligned.m16n8k16.row.col.f32.bf16.bf16.f32 "
                  "{%0,%1,%2,%3}, {%4,%5,%6,%7}, {%8,%9}, {%0,%1,%2,%3};\n"
                  : "+f"(c0), "+f"(c1), "+f"(c2), "+f"(c3)
                  : "r"(a0), "r"(a1), "r"(a2), "r"(a3), "r"(b0), "r"(b1));
@@ -122,7 +123,7 @@ __device__ __forceinline__ void mma_fp8_e4m3(float& c0, float& c1, float& c2, fl
     constexpr unsigned kUnitScale8 = 0x7Fu;
     constexpr unsigned short kScaleBlockId = 0;
     constexpr unsigned short kScaleThreadId = 0;
-    asm volatile("mma.sync.aligned.kind::mxf8f6f4.block_scale.scale_vec::1X."
+    BASALT_NV_ASM_VOLATILE("mma.sync.aligned.kind::mxf8f6f4.block_scale.scale_vec::1X."
                  "m16n8k32.row.col.f32.e4m3.e4m3.f32.ue8m0 "
                  "{%0,%1,%2,%3}, {%4,%5,%6,%7}, {%8,%9}, {%0,%1,%2,%3}, "
                  "{%10}, {%11,%12}, {%13}, {%14,%15};\n"
@@ -138,9 +139,9 @@ __device__ __forceinline__ void cp_async(void* smem_dst, const void* gmem_src) {
     static_assert(Bytes == 4 || Bytes == 8 || Bytes == 16, "cp_async supports 4, 8, or 16 bytes");
     if constexpr (Policy == Cache::cg) {
         static_assert(Bytes == 16, "cp.async.cg requires a 16-byte copy");
-        asm volatile("cp.async.cg.shared.global [%0], [%1], 16;\n" : : "r"(smem_addr(smem_dst)), "l"(gmem_src));
+        BASALT_NV_ASM_VOLATILE_OR((::basalt::hip::cp_async(smem_addr(smem_dst), gmem_src, 16)), "cp.async.cg.shared.global [%0], [%1], 16;\n" : : "r"(smem_addr(smem_dst)), "l"(gmem_src));
     } else {
-        asm volatile("cp.async.ca.shared.global [%0], [%1], %2;\n"
+        BASALT_NV_ASM_VOLATILE_OR((::basalt::hip::cp_async(smem_addr(smem_dst), gmem_src, Bytes)), "cp.async.ca.shared.global [%0], [%1], %2;\n"
                      :
                      : "r"(smem_addr(smem_dst)), "l"(gmem_src), "n"(Bytes));
     }
@@ -151,31 +152,31 @@ __device__ __forceinline__ void cp_async_zfill(void* smem_dst, const void* gmem_
     static_assert(Bytes == 4 || Bytes == 8 || Bytes == 16, "cp_async_zfill supports 4, 8, or 16 bytes");
     if constexpr (Policy == Cache::cg) {
         static_assert(Bytes == 16, "cp.async.cg requires a 16-byte copy");
-        asm volatile("cp.async.cg.shared.global [%0], [%1], 16, %2;\n"
+        BASALT_NV_ASM_VOLATILE_OR((::basalt::hip::cp_async(smem_addr(smem_dst), gmem_src, 16, src_bytes)), "cp.async.cg.shared.global [%0], [%1], 16, %2;\n"
                      :
                      : "r"(smem_addr(smem_dst)), "l"(gmem_src), "r"(src_bytes));
     } else {
-        asm volatile("cp.async.ca.shared.global [%0], [%1], %2, %3;\n"
+        BASALT_NV_ASM_VOLATILE_OR((::basalt::hip::cp_async(smem_addr(smem_dst), gmem_src, Bytes, src_bytes)), "cp.async.ca.shared.global [%0], [%1], %2, %3;\n"
                      :
                      : "r"(smem_addr(smem_dst)), "l"(gmem_src), "n"(Bytes), "r"(src_bytes));
     }
 }
 
-__device__ __forceinline__ void cp_commit() { asm volatile("cp.async.commit_group;\n"); }
+__device__ __forceinline__ void cp_commit() { BASALT_NV_ASM_VOLATILE_OR((0), "cp.async.commit_group;\n"); }
 
 template <int Groups>
 __device__ __forceinline__ void cp_wait() {
     static_assert(Groups >= 0 && Groups <= 7, "cp_wait group count must fit the PTX immediate");
-    asm volatile("cp.async.wait_group %0;\n" : : "n"(Groups));
+    BASALT_NV_ASM_VOLATILE_OR((0), "cp.async.wait_group %0;\n" : : "n"(Groups));
 }
 
 __device__ __forceinline__ void cta_mbarrier_init(std::uint64_t* barrier, std::uint32_t arrivals) {
-    asm volatile("mbarrier.init.shared::cta.b64 [%0], %1;" : : "r"(smem_addr(barrier)), "r"(arrivals) : "memory");
+    BASALT_NV_ASM_VOLATILE("mbarrier.init.shared::cta.b64 [%0], %1;" : : "r"(smem_addr(barrier)), "r"(arrivals) : "memory");
 }
 
 __device__ __forceinline__ void cta_mbarrier_wait(std::uint64_t* barrier, std::uint32_t phase) {
     constexpr std::uint32_t kSuspendTicks = 0x989680;
-    asm volatile("{\n"
+    BASALT_NV_ASM_VOLATILE("{\n"
                  ".reg .pred done;\n"
                  "wait_loop_%=: \n"
                  "mbarrier.try_wait.parity.shared::cta.b64 done, [%0], %1, %2;\n"
@@ -189,11 +190,11 @@ __device__ __forceinline__ void cta_mbarrier_wait(std::uint64_t* barrier, std::u
 }
 
 __device__ __forceinline__ void cta_mbarrier_arrive(std::uint64_t* barrier) {
-    asm volatile("mbarrier.arrive.shared::cta.b64 _, [%0];" : : "r"(smem_addr(barrier)) : "memory");
+    BASALT_NV_ASM_VOLATILE("mbarrier.arrive.shared::cta.b64 _, [%0];" : : "r"(smem_addr(barrier)) : "memory");
 }
 
 __device__ __forceinline__ void cta_mbarrier_arrive_expect_tx(std::uint64_t* barrier, std::uint32_t bytes) {
-    asm volatile("mbarrier.arrive.expect_tx.shared::cta.b64 _, [%0], %1;"
+    BASALT_NV_ASM_VOLATILE("mbarrier.arrive.expect_tx.shared::cta.b64 _, [%0], %1;"
                  :
                  : "r"(smem_addr(barrier)), "r"(bytes)
                  : "memory");
@@ -202,17 +203,17 @@ __device__ __forceinline__ void cta_mbarrier_arrive_expect_tx(std::uint64_t* bar
 // A consumer's generic-proxy reads of a stage, ordered before the producer's async-proxy refill of it: the empty arrive
 // alone orders them only against generic writes, so a late shared read could see the next tile.
 __device__ __forceinline__ void cta_fence_reads_before_refill() {
-    asm volatile("fence.proxy.async.shared::cta;" : : : "memory");
+    BASALT_NV_ASM_VOLATILE("fence.proxy.async.shared::cta;" : : : "memory");
 }
 
 __device__ __forceinline__ void cta_mbarrier_fence_init() {
-    asm volatile("fence.mbarrier_init.release.cluster;" : : : "memory");
+    BASALT_NV_ASM_VOLATILE("fence.mbarrier_init.release.cluster;" : : : "memory");
 }
 
 // The caller owns tensor-map geometry, shared layout, and mbarrier transaction accounting.
 __device__ __forceinline__ void tma_load_2d(void* destination, const CUtensorMap* map, int c0, int c1,
                                             std::uint64_t* barrier) {
-    asm volatile("cp.async.bulk.tensor.2d.shared::cta.global.tile.mbarrier::complete_tx::bytes "
+    BASALT_NV_ASM_VOLATILE("cp.async.bulk.tensor.2d.shared::cta.global.tile.mbarrier::complete_tx::bytes "
                  "[%0], [%1, {%2, %3}], [%4];"
                  :
                  : "r"(smem_addr(destination)), "l"(map), "r"(c0), "r"(c1), "r"(smem_addr(barrier))
@@ -304,9 +305,9 @@ __device__ __forceinline__ float2 bf16x2_bits_to_float2(std::uint32_t bits) {
 }
 
 __device__ __forceinline__ unsigned fp8_e4m3x2_to_bf16x2_bits(unsigned packed) {
-#if __CUDACC_VER_MAJOR__ > 13 || (__CUDACC_VER_MAJOR__ == 13 && __CUDACC_VER_MINOR__ >= 2)
+#if defined(__HIP__) || __CUDACC_VER_MAJOR__ > 13 || (__CUDACC_VER_MAJOR__ == 13 && __CUDACC_VER_MINOR__ >= 2)
     unsigned result;
-    asm("cvt.rn.bf16x2.e4m3x2 %0, %1;" : "=r"(result) : "h"(static_cast<std::uint16_t>(packed)));
+    BASALT_NV_ASM_OR(((result = ::basalt::hip::f16x2_bf16x2(::basalt::hip::e4m3x2_f16x2(static_cast<std::uint16_t>(packed))))), "cvt.rn.bf16x2.e4m3x2 %0, %1;" : "=r"(result) : "h"(static_cast<std::uint16_t>(packed)));
     return result;
 #else
     __nv_fp8x2_e4m3 fp8;

@@ -3,6 +3,7 @@
 // decoders.
 #pragma once
 
+#include "basalt/kernels/nv_asm.hpp"
 #include "moe_fused_iq_common.cuh"
 
 #include <cuda_fp16.h>
@@ -46,22 +47,22 @@ __global__ void quant_act_nat_kernel(const float* __restrict__ x, int64_t nblk, 
 
 #if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 800
 __device__ __forceinline__ void cp16(void* dst, const void* src) {
-    asm volatile("cp.async.cg.shared.global [%0], [%1], 16;\n" ::"r"((unsigned) __cvta_generic_to_shared(dst)),
+    BASALT_NV_ASM_VOLATILE_OR((::basalt::hip::cp_async((unsigned) __cvta_generic_to_shared(dst), src, 16)), "cp.async.cg.shared.global [%0], [%1], 16;\n" ::"r"((unsigned) __cvta_generic_to_shared(dst)),
                  "l"(src));
 }
-__device__ __forceinline__ void cp_commit() { asm volatile("cp.async.commit_group;\n" ::); }
-__device__ __forceinline__ void pf_l2(const void* p) { asm volatile("prefetch.global.L2 [%0];\n" ::"l"(p)); }
-template <int N> __device__ __forceinline__ void cp_wait() { asm volatile("cp.async.wait_group %0;\n" ::"n"(N)); }
+__device__ __forceinline__ void cp_commit() { BASALT_NV_ASM_VOLATILE_OR((0), "cp.async.commit_group;\n" ::); }
+__device__ __forceinline__ void pf_l2(const void* p) { BASALT_NV_ASM_VOLATILE_OR((0), "prefetch.global.L2 [%0];\n" ::"l"(p)); }
+template <int N> __device__ __forceinline__ void cp_wait() { BASALT_NV_ASM_VOLATILE_OR((0), "cp.async.wait_group %0;\n" ::"n"(N)); }
 // d = MAGIC + A (16 x 32 s8, row) * B (32 x 8 s8, col): the int32 dot with the magic bias already added (the C
 // operand), so as_float(d) - 1.5 * 2^23 is the dot as a float
 __device__ __forceinline__ void mma32(int (&d)[4], const uint32_t (&a)[4], uint32_t b0, uint32_t b1) {
-    asm("mma.sync.aligned.m16n8k32.row.col.s32.s8.s8.s32 {%0,%1,%2,%3}, {%4,%5,%6,%7}, {%8,%9}, {%10,%10,%10,%10};\n"
+    BASALT_NV_ASM("mma.sync.aligned.m16n8k32.row.col.s32.s8.s8.s32 {%0,%1,%2,%3}, {%4,%5,%6,%7}, {%8,%9}, {%10,%10,%10,%10};\n"
         : "=r"(d[0]), "=r"(d[1]), "=r"(d[2]), "=r"(d[3])
         : "r"(a[0]), "r"(a[1]), "r"(a[2]), "r"(a[3]), "r"(b0), "r"(b1), "r"(MAGIC));
 }
 // the same at m16n8k16 (A 16 x 16, B 16 x 8)
 __device__ __forceinline__ void mma16(int (&d)[4], uint32_t a0, uint32_t a1, uint32_t b0) {
-    asm("mma.sync.aligned.m16n8k16.row.col.s32.s8.s8.s32 {%0,%1,%2,%3}, {%4,%5}, {%6}, {%7,%7,%7,%7};\n"
+    BASALT_NV_ASM("mma.sync.aligned.m16n8k16.row.col.s32.s8.s8.s32 {%0,%1,%2,%3}, {%4,%5}, {%6}, {%7,%7,%7,%7};\n"
         : "=r"(d[0]), "=r"(d[1]), "=r"(d[2]), "=r"(d[3])
         : "r"(a0), "r"(a1), "r"(b0), "r"(MAGIC));
 }
@@ -69,7 +70,7 @@ __device__ __forceinline__ float dotf(int d) { return __int_as_float(d) - MAGICF
 // four 8 x 16-byte matrices, row addresses from lanes 0-7, 8-15, 16-23, 24-31: lane (g, t) gets bytes 4t..4t+3 of row g
 // of each - an mma fragment
 __device__ __forceinline__ void ldsm4(uint32_t (&r)[4], const void* p) {
-    asm volatile("ldmatrix.sync.aligned.m8n8.x4.shared.b16 {%0,%1,%2,%3}, [%4];\n"
+    BASALT_NV_ASM_VOLATILE("ldmatrix.sync.aligned.m8n8.x4.shared.b16 {%0,%1,%2,%3}, [%4];\n"
                  : "=r"(r[0]), "=r"(r[1]), "=r"(r[2]), "=r"(r[3])
                  : "r"((unsigned) __cvta_generic_to_shared(p))
                  : "memory");
@@ -216,7 +217,7 @@ template <int T> __device__ __forceinline__ const void* grid_src() {
 
 // ---- v2's helpers
 __device__ __forceinline__ void cp4(void* dst, const void* src) {
-    asm volatile("cp.async.ca.shared.global [%0], [%1], 4;\n" ::"r"((unsigned) __cvta_generic_to_shared(dst)),
+    BASALT_NV_ASM_VOLATILE_OR((::basalt::hip::cp_async((unsigned) __cvta_generic_to_shared(dst), src, 4)), "cp.async.ca.shared.global [%0], [%1], 4;\n" ::"r"((unsigned) __cvta_generic_to_shared(dst)),
                  "l"(src));
 }
 // 32 bits at an even offset of shared memory

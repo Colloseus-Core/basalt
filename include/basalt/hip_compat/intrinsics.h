@@ -61,6 +61,19 @@ __device__ __forceinline__ unsigned ballot(unsigned mask, int p) {
 __device__ __forceinline__ int all(unsigned mask, int p) { return ballot(mask, p) == ballot(mask, 1); }
 __device__ __forceinline__ int any(unsigned mask, int p) { return ballot(mask, p) != 0; }
 
+/// The lanes of the caller's logical warp whose value equals its own.
+template <typename T>
+__device__ __forceinline__ unsigned match_any(unsigned mask, T v) {
+    const unsigned active = ballot(mask, 1);
+    unsigned r = 0;
+    for (unsigned l = 0; l < 32; ++l) {
+        const bool same = shuffle(v, l) == v;
+        const unsigned m = ballot(mask, same);
+        if (same && ((active >> l) & 1u)) r = m;
+    }
+    return r;
+}
+
 template <typename T, typename F>
 __device__ __forceinline__ T reduce(unsigned m, T v, F f) {
     static_assert(sizeof(T) == 4 && T(1) / T(2) == T(0), "32-bit integers only, as in CUDA");
@@ -117,6 +130,12 @@ __host__ __device__ __forceinline__ unsigned vsubss4(unsigned a, unsigned b) {
     return r;
 }
 
+/// |signed byte|, -128 staying 0x80, as CUDA's non-saturating form.
+__host__ __device__ __forceinline__ unsigned vabs4(unsigned a) {
+    const unsigned m = ((a >> 7) & 0x01010101u) * 255u;
+    return vsub4(a ^ m, m);
+}
+
 // Cache hints: the plain load is the same value. __ldcv must reread memory another agent writes: volatile.
 template <typename T>
 __device__ __forceinline__ T load(const T* p) { return *p; }
@@ -139,10 +158,10 @@ __device__ __forceinline__ T load_volatile(const T* p) {
 #define __syncwarp(...) __syncwarp_basalt()
 __device__ __forceinline__ void __syncwarp_basalt() { __builtin_amdgcn_fence(__ATOMIC_SEQ_CST, "workgroup"); }
 #define __dp4a(...) ::basalt::hip::dp4a(__VA_ARGS__)
-#define __ldg(p) ::basalt::hip::load(p)
-#define __ldcg(p) ::basalt::hip::load(p)
-#define __ldcs(p) ::basalt::hip::load(p)
-#define __ldcv(p) ::basalt::hip::load_volatile(p)
+#define __ldg(...) ::basalt::hip::load(__VA_ARGS__)
+#define __ldcg(...) ::basalt::hip::load(__VA_ARGS__)
+#define __ldcs(...) ::basalt::hip::load(__VA_ARGS__)
+#define __ldcv(...) ::basalt::hip::load_volatile(__VA_ARGS__)
 #define __vadd4(a, b) ::basalt::hip::vadd4(a, b)
 #define __vsub4(a, b) ::basalt::hip::vsub4(a, b)
 #define __vcmpne4(a, b) ::basalt::hip::vcmpne4(a, b)
@@ -157,4 +176,17 @@ __device__ __forceinline__ void __syncwarp_basalt() { __builtin_amdgcn_fence(__A
 #define __reduce_max_sync(...) ::basalt::hip::reduce_max(__VA_ARGS__)
 #define __reduce_min_sync(...) ::basalt::hip::reduce_min(__VA_ARGS__)
 #define __reduce_or_sync(...) ::basalt::hip::reduce_or(__VA_ARGS__)
-#define __cvta_generic_to_shared(p) (__builtin_trap(), 0u)   // only NVIDIA assembly takes such an address
+#define __cvta_generic_to_shared(p) ::basalt::hip::shared_address((const void*) (p))
+#define __vabs4(a) ::basalt::hip::vabs4(a)
+#define __vcmpeq4(a, b) (~::basalt::hip::vcmpne4(a, b))
+#define __stcs(p, v) ((void) (*(p) = (v)))
+#define __match_any_sync(...) ::basalt::hip::match_any(__VA_ARGS__)
+// the compiler's own division and square root round to nearest (hipcc's default); HIP lacks the named forms
+#define __fdiv_rn(a, b) ((float) (a) / (float) (b))
+#define __ddiv_rn(a, b) ((double) (a) / (double) (b))
+#define __dsqrt_rn(a) __builtin_sqrt((double) (a))
+#define __fsqrt_rn(a) __builtin_sqrtf((float) (a))
+#define __frcp_rn(a) (1.0f / (float) (a))
+#define __drcp_rn(a) (1.0 / (double) (a))
+enum { __NV_ATOMIC_ACQ_REL = __ATOMIC_ACQ_REL, __NV_THREAD_SCOPE_DEVICE = 0 };
+#define __nv_atomic_fetch_add(p, v, order, scope) __atomic_fetch_add(p, v, order)

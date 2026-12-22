@@ -16,6 +16,7 @@
 // does not use adds an exact zero). Versus the row-major kernels the sums differ only in their FP32 order.
 #pragma once
 
+#include "basalt/kernels/nv_asm.hpp"
 #include "iq_kernels_quant.cuh"
 #include "mxfp4_cpasync.cuh"
 
@@ -49,7 +50,7 @@ __host__ __device__ constexpr size_t sp_smem_bytes(int ng, int ch) { return sp_a
 
 __device__ __forceinline__ void sp_cp_async_4(void* smem_ptr, const void* glob_ptr) {
     const unsigned a = static_cast<unsigned>(__cvta_generic_to_shared(smem_ptr));
-    asm volatile("cp.async.ca.shared.global [%0], [%1], 4;\n" ::"r"(a), "l"(glob_ptr));
+    BASALT_NV_ASM_VOLATILE_OR((::basalt::hip::cp_async(a, glob_ptr, 4)), "cp.async.ca.shared.global [%0], [%1], 4;\n" ::"r"(a), "l"(glob_ptr));
 }
 
 template<int CH>

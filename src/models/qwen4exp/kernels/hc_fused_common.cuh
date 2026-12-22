@@ -3,6 +3,7 @@
 // and HC_FUSED_LR before it includes hc_fused.cu (hc_fused_a3b.cu does); the defaults are Flash-Next's.
 #pragma once
 
+#include "basalt/kernels/nv_asm.hpp"
 #include "basalt/kernels/native_mmvq.hpp"
 #include "basalt/kernels/pdl.hpp"
 #include "basalt/kernels/q8_1_finite.hpp"
@@ -97,7 +98,7 @@ __device__ __forceinline__ void hc_q8_1_store_i8(float xi, HcQ81* __restrict__ y
 // native_quantize_q8_1's arithmetic (its file is built with --use_fast_math: approximate flush-to-zero divisions)
 __device__ __forceinline__ float div_approx_ftz(float a, float b) {
     float r;
-    asm("div.approx.ftz.f32 %0, %1, %2;" : "=f"(r) : "f"(a), "f"(b));
+    BASALT_NV_ASM_OR(((r = (a) / (b))), "div.approx.ftz.f32 %0, %1, %2;" : "=f"(r) : "f"(a), "f"(b));
     return r;
 }
 __device__ __forceinline__ void hc_q8_1_store_native(float xi, HcQ81* __restrict__ y, int ib, int lane) {

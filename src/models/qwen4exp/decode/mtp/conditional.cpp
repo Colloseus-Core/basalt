@@ -26,6 +26,10 @@ bool MtpDrafter::prewarm(std::string& err) {
     return ok;
 }
 
+#if defined(BASALT_HIP)
+// HIP graphs have no conditional node: one graph per step, as when the capture fails
+bool MtpDrafter::capture_cond(int, int) { return false; }
+#else
 bool MtpDrafter::capture_cond(int T, int steps) {
     cudaGraphExec_t& exec = cond_exec_[tier_][T];
     if (exec && cond_steps_[tier_][T] == steps) return true;
@@ -106,6 +110,7 @@ bool MtpDrafter::capture_cond(int T, int steps) {
     cond_steps_[tier_][T] = steps;
     return true;
 }
+#endif
 
 
 }

@@ -1,6 +1,7 @@
 // src/models/qwen4exp/kernels/q5k_head.cu - see include/basalt/models/qwen4exp/kernels/q5k_head.hpp.
 //
 // Built with --use_fast_math like native_mmvq.cu, whose Q5_K x q8_1 dot this repeats.
+#include "basalt/kernels/nv_asm.hpp"
 #include "basalt/models/qwen4exp/kernels/q5k_head.hpp"
 #include "basalt/kernels/dp4a.hpp"
 #include "basalt/kernels/packed_byte.hpp"
@@ -287,8 +288,8 @@ __global__ void __launch_bounds__(WPB * WARP) q5k_head_top1_kernel(const Q5KBloc
             const int row = r0 + k * st;
             if (row >= n_out) break;
             const char* base = reinterpret_cast<const char*>(w + (size_t) row * 10);
-            if (lane0 < 14) asm volatile("prefetch.global.L2 [%0];" ::"l"(base + 128 * lane0));
-            else if (lane0 == 14) asm volatile("prefetch.global.L2 [%0];" ::"l"(base + 1759));
+            if (lane0 < 14) BASALT_NV_ASM_VOLATILE_OR((0), "prefetch.global.L2 [%0];" ::"l"(base + 128 * lane0));
+            else if (lane0 == 14) BASALT_NV_ASM_VOLATILE_OR((0), "prefetch.global.L2 [%0];" ::"l"(base + 1759));
         }
     }
     pdl_wait();

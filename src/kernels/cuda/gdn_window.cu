@@ -9,6 +9,7 @@
 // Each column's sums are the reference's: four 32-row fmaf chains added in row-group order.  The head's RMS norm
 // adds the four warps' butterflies in rank order through distributed shared memory. A warp computes a token's
 // alpha and beta and pushes both to all four ranks before the grid dependency wait.
+#include "basalt/kernels/nv_asm.hpp"
 #include "basalt/kernels/gdn_window.hpp"
 #include "basalt/kernels/pdl.hpp"
 #include "basalt/kernels/window_segs.hpp"
@@ -39,7 +40,7 @@ struct Q81 {
 
 __device__ __forceinline__ float div_approx_ftz(float a, float b) {
     float r;
-    asm("div.approx.ftz.f32 %0, %1, %2;" : "=f"(r) : "f"(a), "f"(b));
+    BASALT_NV_ASM_OR(((r = (a) / (b))), "div.approx.ftz.f32 %0, %1, %2;" : "=f"(r) : "f"(a), "f"(b));
     return r;
 }
 
@@ -82,7 +83,7 @@ __device__ __forceinline__ float conv_silu_tree(const float (&hist)[3], const fl
 __device__ __forceinline__ void stamp(const DecRecArgs& a, int i) {
     if (a.stamps == nullptr || threadIdx.x != 0) return;
     unsigned long long t;
-    asm volatile("mov.u64 %0, %%globaltimer;" : "=l"(t));
+    BASALT_NV_ASM_VOLATILE_OR(((t = ::basalt::hip::global_ns())), "mov.u64 %0, %%globaltimer;" : "=l"(t));
     a.stamps[blockIdx.x * 10 + i] = t;
 }
 
@@ -196,7 +197,7 @@ __device__ __forceinline__ float sq32(float v) {
 // The block's barrier.  SUB: only threads [0, S) of a larger block run the head (named barrier 1).
 template<bool SUB>
 __device__ __forceinline__ void rec_sync() {
-    if (SUB) asm volatile("bar.sync 1, %0;" ::"n"(S) : "memory");
+    if (SUB) BASALT_NV_ASM_VOLATILE("bar.sync 1, %0;" ::"n"(S) : "memory");
     else __syncthreads();
 }
 
@@ -242,10 +243,10 @@ __device__ __forceinline__ void rec_block(const DecRecArgs& a, int T, int head, 
         for (int i = tid; i < 2 * 32 * NJ; i += S) {   // the alpha/beta rows into shared memory
             const int r = i / (32 * NJ), k = i % (32 * NJ);
             const uint4* src = reinterpret_cast<const uint4*>((r ? a.w_beta : a.w_alpha) + (size_t) gh * a.n_embd) + k;
-            asm volatile("cp.async.cg.shared.global [%0], [%1], 16;" ::"r"((uint32_t) __cvta_generic_to_shared(&sm.wab[r][k])),
+            BASALT_NV_ASM_VOLATILE_OR((::basalt::hip::cp_async((uint32_t) __cvta_generic_to_shared(&sm.wab[r][k]), src, 16)), "cp.async.cg.shared.global [%0], [%1], 16;" ::"r"((uint32_t) __cvta_generic_to_shared(&sm.wab[r][k])),
                          "l"(src) : "memory");
         }
-        asm volatile("cp.async.commit_group;" ::: "memory");
+        BASALT_NV_ASM_VOLATILE_OR((0), "cp.async.commit_group;" ::: "memory");
     }
     [[maybe_unused]] const float gam = a.gamma[col];   // read by the norm, which a build below sm_90 does not compile
     stamp(a, 1);
@@ -255,7 +256,7 @@ __device__ __forceinline__ void rec_block(const DecRecArgs& a, int T, int head, 
     {
         const float dt = a.dt[gh], sa = a.ssm_a[gh];
         if constexpr (!PAIR) {
-            asm volatile("cp.async.wait_all;" ::: "memory");
+            BASALT_NV_ASM_VOLATILE_OR((0), "cp.async.wait_all;" ::: "memory");
             rec_sync<SUB>();
         }
         if constexpr (SPLIT) {   // a token per warp
@@ -266,8 +267,8 @@ __device__ __forceinline__ void rec_block(const DecRecArgs& a, int T, int head, 
             }
 #if !DM_REC_NO_CLUSTERS
         } else {   // a token per warp of the cluster, written into every rank's shared memory once all four have started
-            asm volatile("barrier.cluster.arrive.relaxed.aligned;" ::: "memory");
-            asm volatile("barrier.cluster.wait.aligned;" ::: "memory");
+            BASALT_NV_ASM_VOLATILE("barrier.cluster.arrive.relaxed.aligned;" ::: "memory");
+            BASALT_NV_ASM_VOLATILE("barrier.cluster.wait.aligned;" ::: "memory");
             for (int t = rank * RG + rg; t < T; t += 4 * RG) {
                 float al, be;
                 if constexpr (PAIR) {
@@ -283,13 +284,13 @@ __device__ __forceinline__ void rec_block(const DecRecArgs& a, int T, int head, 
                     *cluster->map_shared_rank(&sm.b[t], lane) = be;
                 }
             }
-            asm volatile("barrier.cluster.arrive.release.aligned;" ::: "memory");   // waited on before the gates are read
+            BASALT_NV_ASM_VOLATILE("barrier.cluster.arrive.release.aligned;" ::: "memory");   // waited on before the gates are read
 #endif
         }
     }
     pdl_wait();
 #if !DM_REC_NO_CLUSTERS
-    if constexpr (!SPLIT) asm volatile("barrier.cluster.wait.acquire.aligned;" ::: "memory");
+    if constexpr (!SPLIT) BASALT_NV_ASM_VOLATILE("barrier.cluster.wait.acquire.aligned;" ::: "memory");
 #endif
     stamp(a, 2);
 
@@ -580,11 +581,11 @@ __global__ void __cluster_dims__(4, 1, 1) __launch_bounds__(S) rec_seg_kernel(co
 
 // a 4-byte cp.async into shared memory (the segment kernels gather their rows with these, all in flight together)
 __device__ __forceinline__ void cp_async4(void* dst, const void* src) {
-    asm volatile("cp.async.ca.shared.global [%0], [%1], 4;" ::"r"((uint32_t) __cvta_generic_to_shared(dst)), "l"(src) : "memory");
+    BASALT_NV_ASM_VOLATILE_OR((::basalt::hip::cp_async((uint32_t) __cvta_generic_to_shared(dst), src, 4)), "cp.async.ca.shared.global [%0], [%1], 4;" ::"r"((uint32_t) __cvta_generic_to_shared(dst)), "l"(src) : "memory");
 }
 __device__ __forceinline__ void cp_async_wait() {
-    asm volatile("cp.async.commit_group;" ::: "memory");
-    asm volatile("cp.async.wait_all;" ::: "memory");
+    BASALT_NV_ASM_VOLATILE_OR((0), "cp.async.commit_group;" ::: "memory");
+    BASALT_NV_ASM_VOLATILE_OR((0), "cp.async.wait_all;" ::: "memory");
 }
 
 // dec_gdn_rec_seg_split's first kernel: every segment's conv1d + SiLU, once per channel, with the q/k L2 norm and

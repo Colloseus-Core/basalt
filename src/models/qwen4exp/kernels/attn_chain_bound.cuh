@@ -2,12 +2,13 @@
 // sets the sticky abort word and falls through, and a wait that has waited kWaitPollNs falls through once the word is
 // set, so a lost hand-off ends the launch with garbage results (the host fails the window) instead of a trap.
 #pragma once
+#include "basalt/kernels/nv_asm.hpp"
 #include "basalt/kernels/wait_abort.hpp"
 #ifndef MKB_NS
 #define MKB_NS 2000000000ull
 #endif
 static __device__ unsigned long long* mkb_word;   // the abort word's alias on this device (set by the host at init)
-__device__ __forceinline__ unsigned long long mkb_now() { unsigned long long t; asm volatile("mov.u64 %0,%%globaltimer;" : "=l"(t)); return t; }
+__device__ __forceinline__ unsigned long long mkb_now() { unsigned long long t; BASALT_NV_ASM_VOLATILE_OR(((t = ::basalt::hip::global_ns())), "mov.u64 %0,%%globaltimer;" : "=l"(t)); return t; }
 // a wait started at t0 that has run kWaitPollNs: true when it gives up
 __device__ __forceinline__ bool mkb_give_up(unsigned long long t0, int kind, int line) {
     return basalt::kernels::wait_give_up(mkb_word, mkb_now() - t0, (unsigned long long) MKB_NS,
@@ -15,7 +16,7 @@ __device__ __forceinline__ bool mkb_give_up(unsigned long long t0, int kind, int
 }
 __device__ __forceinline__ bool mkb_try(unsigned bar, unsigned ph) {
     unsigned d;
-    asm volatile("{ .reg .pred p; mbarrier.try_wait.parity.shared::cta.b64 p, [%1], %2; selp.u32 %0, 1, 0, p; }" : "=r"(d) : "r"(bar), "r"(ph) : "memory");
+    BASALT_NV_ASM_VOLATILE("{ .reg .pred p; mbarrier.try_wait.parity.shared::cta.b64 p, [%1], %2; selp.u32 %0, 1, 0, p; }" : "=r"(d) : "r"(bar), "r"(ph) : "memory");
     return d != 0;
 }
 __device__ __forceinline__ void mkb_mwait(unsigned bar, unsigned ph, int line) {

@@ -17,6 +17,7 @@
 // see THIRD_PARTY_LICENSES): weights staged before the PDL wait, dependents started once the weights are read.
 #pragma once
 
+#include "basalt/kernels/nv_asm.hpp"
 #include "basalt/kernels/narrow_bf16.cuh"
 #include "basalt/kernels/pdl.hpp"
 #include "basalt/kernels/window_gemm.hpp"
@@ -91,35 +92,35 @@ template <int F, int P> __device__ __forceinline__ int swz(int r) {
 
 template <int N> __device__ __forceinline__ void cp_async(void* smem, const void* gmem) {
     const unsigned s = (unsigned) __cvta_generic_to_shared(smem);
-    if constexpr (N == 16) asm volatile("cp.async.cg.shared.global [%0], [%1], 16;\n" ::"r"(s), "l"(gmem));
-    else asm volatile("cp.async.ca.shared.global [%0], [%1], %2;\n" ::"r"(s), "l"(gmem), "n"(N));
+    if constexpr (N == 16) BASALT_NV_ASM_VOLATILE_OR((::basalt::hip::cp_async(s, gmem, 16)), "cp.async.cg.shared.global [%0], [%1], 16;\n" ::"r"(s), "l"(gmem));
+    else BASALT_NV_ASM_VOLATILE_OR((::basalt::hip::cp_async(s, gmem, N)), "cp.async.ca.shared.global [%0], [%1], %2;\n" ::"r"(s), "l"(gmem), "n"(N));
 }
-__device__ __forceinline__ void cp_commit() { asm volatile("cp.async.commit_group;\n" ::); }
+__device__ __forceinline__ void cp_commit() { BASALT_NV_ASM_VOLATILE_OR((0), "cp.async.commit_group;\n" ::); }
 __device__ __forceinline__ unsigned smem_u32(const void* p) { return (unsigned) __cvta_generic_to_shared(p); }
 __device__ __forceinline__ void mbar_wait(unsigned long long* b, unsigned parity) {
-    asm volatile("{\n.reg .pred d;\nw_%=:\nmbarrier.try_wait.parity.shared::cta.b64 d, [%0], %1;\n@d bra e_%=;\nbra w_%=;\ne_%=:\n}\n"
+    BASALT_NV_ASM_VOLATILE("{\n.reg .pred d;\nw_%=:\nmbarrier.try_wait.parity.shared::cta.b64 d, [%0], %1;\n@d bra e_%=;\nbra w_%=;\ne_%=:\n}\n"
                  ::"r"(smem_u32(b)), "r"(parity) : "memory");
 }
 __device__ __forceinline__ void mbar_expect(unsigned long long* b, unsigned bytes) {
-    asm volatile("mbarrier.arrive.expect_tx.shared::cta.b64 _, [%0], %1;" ::"r"(smem_u32(b)), "r"(bytes) : "memory");
+    BASALT_NV_ASM_VOLATILE("mbarrier.arrive.expect_tx.shared::cta.b64 _, [%0], %1;" ::"r"(smem_u32(b)), "r"(bytes) : "memory");
 }
 __device__ __forceinline__ void tma_2d(void* dst, const WMap* map, int c0, int c1, unsigned long long* b) {
     // The activation rows feed every output tile. Give the streamed weight codes lower L2 priority.
     uint64_t policy;
-    asm volatile("createpolicy.fractional.L2::evict_first.b64 %0, 1.0;" : "=l"(policy));
-    asm volatile("cp.async.bulk.tensor.2d.shared::cta.global.tile.mbarrier::complete_tx::bytes.L2::cache_hint "
+    BASALT_NV_ASM_VOLATILE("createpolicy.fractional.L2::evict_first.b64 %0, 1.0;" : "=l"(policy));
+    BASALT_NV_ASM_VOLATILE("cp.async.bulk.tensor.2d.shared::cta.global.tile.mbarrier::complete_tx::bytes.L2::cache_hint "
                  "[%0], [%1, {%2, %3}], [%4], %5;"
                  ::"r"(smem_u32(dst)), "l"(map), "r"(c0), "r"(c1), "r"(smem_u32(b)), "l"(policy) : "memory");
 }
 __device__ __forceinline__ void bulk_copy(void* dst, const void* src, unsigned bytes, unsigned long long* b) {
-    asm volatile("cp.async.bulk.shared::cta.global.mbarrier::complete_tx::bytes [%0], [%1], %2, [%3];"
+    BASALT_NV_ASM_VOLATILE("cp.async.bulk.shared::cta.global.mbarrier::complete_tx::bytes [%0], [%1], %2, [%3];"
                  ::"r"(smem_u32(dst)), "l"(src), "r"(bytes), "r"(smem_u32(b)) : "memory");
 }
-template <int N> __device__ __forceinline__ void cp_wait() { asm volatile("cp.async.wait_group %0;\n" ::"n"(N)); }
+template <int N> __device__ __forceinline__ void cp_wait() { BASALT_NV_ASM_VOLATILE_OR((0), "cp.async.wait_group %0;\n" ::"n"(N)); }
 
 __device__ __forceinline__ void mma(float (&d)[4], unsigned a0, unsigned a1, unsigned a2, unsigned a3, unsigned b0,
                                     unsigned b1) {
-    asm volatile("mma.sync.aligned.m16n8k16.row.col.f32.bf16.bf16.f32 {%0, %1, %2, %3}, {%4, %5, %6, %7}, {%8, %9}, "
+    BASALT_NV_ASM_VOLATILE("mma.sync.aligned.m16n8k16.row.col.f32.bf16.bf16.f32 {%0, %1, %2, %3}, {%4, %5, %6, %7}, {%8, %9}, "
                  "{%0, %1, %2, %3};"
                  : "+f"(d[0]), "+f"(d[1]), "+f"(d[2]), "+f"(d[3])
                  : "r"(a0), "r"(a1), "r"(a2), "r"(a3), "r"(b0), "r"(b1));
@@ -129,24 +130,24 @@ __device__ __forceinline__ unsigned s8x2_bf16(unsigned x) {
     const float f0 = __int_as_float(0x4B000000 | ((x ^ 0x80u) & 0xffu)) - 8388736.0f;
     const float f1 = __int_as_float(0x4B000000 | (((x >> 8) ^ 0x80u) & 0xffu)) - 8388736.0f;
     unsigned h;
-    asm("cvt.rn.bf16x2.f32 %0, %1, %2;" : "=r"(h) : "f"(f1), "f"(f0));
+    BASALT_NV_ASM_OR(((h = ::basalt::hip::bf16x2(f1, f0))), "cvt.rn.bf16x2.f32 %0, %1, %2;" : "=r"(h) : "f"(f1), "f"(f0));
     return h;
 }
 __device__ __forceinline__ unsigned bf16x2_mul(unsigned a, unsigned b) {
     unsigned d;
-    asm("mul.rn.bf16x2 %0, %1, %2;" : "=r"(d) : "r"(a), "r"(b));
+    BASALT_NV_ASM_OR(((d = ::basalt::hip::bf16x2_mul(a, b))), "mul.rn.bf16x2 %0, %1, %2;" : "=r"(d) : "r"(a), "r"(b));
     return d;
 }
 __device__ __forceinline__ uint4 ld_nc16(const void* p) {
     uint4 v;
-    asm volatile("ld.global.nc.v4.u32 {%0, %1, %2, %3}, [%4];" : "=r"(v.x), "=r"(v.y), "=r"(v.z), "=r"(v.w) : "l"(p));
+    BASALT_NV_ASM_VOLATILE_OR((::basalt::hip::ldn(p, v.x, v.y, v.z, v.w)), "ld.global.nc.v4.u32 {%0, %1, %2, %3}, [%4];" : "=r"(v.x), "=r"(v.y), "=r"(v.z), "=r"(v.w) : "l"(p));
     return v;
 }
 // a thread's 32 bytes of an activation column (32-byte aligned) as two 16-byte halves: one 256-bit load where the
 // architecture has it
 __device__ __forceinline__ void ld_nc32(const void* p, uint4& lo, uint4& hi) {
 #if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 1000
-    asm volatile("ld.global.nc.v8.u32 {%0, %1, %2, %3, %4, %5, %6, %7}, [%8];"
+    BASALT_NV_ASM_VOLATILE_OR((::basalt::hip::ldn(p, lo.x, lo.y, lo.z, lo.w, hi.x, hi.y, hi.z, hi.w)), "ld.global.nc.v8.u32 {%0, %1, %2, %3, %4, %5, %6, %7}, [%8];"
                  : "=r"(lo.x), "=r"(lo.y), "=r"(lo.z), "=r"(lo.w), "=r"(hi.x), "=r"(hi.y), "=r"(hi.z), "=r"(hi.w)
                  : "l"(p));
 #else
@@ -162,7 +163,7 @@ __device__ __forceinline__ void ld_nc32(const void* p, uint4& lo, uint4& hi) {
 // large copies cost far less of it than every thread's 16-byte copies (each its own L2 access)
 // (TM: the maps must stay in the parameter space, as the tensor copies read them: a grid constant)
 template <int F, int RS, int NM, int CH, int ST, int NT, int MW, int CS = 1, bool TM = false>
-__global__ void __launch_bounds__(Cfg<F, RS, NM, CH, ST>::kThreads * CS / MW, 1)
+__global__ void __launch_bounds__((Cfg<F, RS, NM, CH, ST>::kThreads * CS / MW), 1)
     wgemm_kernel(const __grid_constant__ std::conditional_t<TM, TmArgs, Args> p) {
     const Args& a = arg_of(p);
     const WMap* const wmap = maps_of(p);
@@ -225,7 +226,7 @@ __global__ void __launch_bounds__(Cfg<F, RS, NM, CH, ST>::kThreads * CS / MW, 1)
         if constexpr (TM) {
             if (threadIdx.x == 0) {
                 mbar_expect(&full[stage], kStage);
-                asm volatile("fence.proxy.async.shared::cta;" ::: "memory");   // the stage's earlier reads before the copies
+                BASALT_NV_ASM_VOLATILE("fence.proxy.async.shared::cta;" ::: "memory");   // the stage's earlier reads before the copies
 #pragma unroll
                 for (int m = 0; m < kCopies; ++m) {
                     const int mat = kPair ? (stage & 1) : NM == 1 ? mi : m;
@@ -289,8 +290,8 @@ __global__ void __launch_bounds__(Cfg<F, RS, NM, CH, ST>::kThreads * CS / MW, 1)
     if constexpr (TM) {
         if (threadIdx.x == 0) {
 #pragma unroll
-            for (int j = 0; j < kStages; ++j) asm volatile("mbarrier.init.shared::cta.b64 [%0], 1;" ::"r"(smem_u32(&full[j])) : "memory");
-            asm volatile("fence.mbarrier_init.release.cluster;" ::: "memory");
+            for (int j = 0; j < kStages; ++j) BASALT_NV_ASM_VOLATILE("mbarrier.init.shared::cta.b64 [%0], 1;" ::"r"(smem_u32(&full[j])) : "memory");
+            BASALT_NV_ASM_VOLATILE("fence.mbarrier_init.release.cluster;" ::: "memory");
         }
         __syncthreads();
     }

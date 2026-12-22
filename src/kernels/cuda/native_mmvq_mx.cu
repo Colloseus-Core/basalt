@@ -9,6 +9,7 @@
 // warps 8..15; a 32-warp block splits all four chains across four physical warps per logical warp (wp = 8 c + w). All
 // variants (mx_mmvq_stage, mx_mmvq_cpasync_stage, pair, grouped, rows) replay the exact same tree, so every output is
 // bitwise identical across warp counts, row block sizes, load widths, and column counts.
+#include "basalt/kernels/nv_asm.hpp"
 #include "basalt/kernels/native_mmvq.hpp"
 #include "basalt/kernels/pdl.hpp"
 #include "mx_mma.cuh"
@@ -97,7 +98,7 @@ MxDeviceInfo device_info(cudaStream_t stream) {
 #if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 800
 __device__ __forceinline__ uint4 ld_cs_u4(const void* p) {
     uint4 v;
-    asm volatile("ld.global.cs.v4.u32 {%0,%1,%2,%3}, [%4];\n"
+    BASALT_NV_ASM_VOLATILE_OR((::basalt::hip::ldn(p, v.x, v.y, v.z, v.w)), "ld.global.cs.v4.u32 {%0,%1,%2,%3}, [%4];\n"
                  : "=r"(v.x), "=r"(v.y), "=r"(v.z), "=r"(v.w) : "l"(p));
     return v;
 }
@@ -109,7 +110,7 @@ template <int WPB>
 __device__ __forceinline__ uint32_t ld_mx_u32(const void* p) {
     if constexpr (WPB >= 16) {
         uint32_t v;
-        asm volatile("ld.global.nc.L2::256B.b32 %0, [%1];\n" : "=r"(v) : "l"(p));
+        BASALT_NV_ASM_VOLATILE_OR((::basalt::hip::ld<uint32_t>(v, p)), "ld.global.nc.L2::256B.b32 %0, [%1];\n" : "=r"(v) : "l"(p));
         return v;
     } else {
         return __ldg(reinterpret_cast<const uint32_t*>(p));
@@ -194,7 +195,7 @@ __device__ __forceinline__ void mx_mmvq_stage(const uint8_t* __restrict__ w_base
         // Pin staged weight loads before pdl_wait() so they are not sunk past ACQBULK.
 #pragma unroll
         for (int k = 0; k < kStage; ++k)
-            asm volatile("" : "+r"(st[k].wa0), "+r"(st[k].wa1), "+r"(st[k].sa),
+            BASALT_NV_ASM_VOLATILE("" : "+r"(st[k].wa0), "+r"(st[k].wa1), "+r"(st[k].sa),
                               "+r"(st[k].wb0), "+r"(st[k].wb1), "+r"(st[k].sb) :: "memory");
         pdl_wait();
     }
@@ -467,7 +468,7 @@ __global__ void __launch_bounds__(32 * WPB) mx_mmvq_kernel(const uint8_t* __rest
         const int row = (int) blockIdx.x * RPB + (threadIdx.x >> 5);
         const int off = (threadIdx.x & 31) * 128;
         if (off < bytes)
-            asm volatile("prefetch.global.L2 [%0];" :: "l"(W + (int64_t) row * bytes + off));
+            BASALT_NV_ASM_VOLATILE_OR((0), "prefetch.global.L2 [%0];" :: "l"(W + (int64_t) row * bytes + off));
     }
     pdl_wait();
     if constexpr (Width) n_in = Width;

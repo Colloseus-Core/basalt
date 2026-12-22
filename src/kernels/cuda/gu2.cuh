@@ -11,6 +11,7 @@
 // 2-byte block layout, the grid table is in shared memory for every format, and a sign byte's masks come from
 // prmt's sign-replicating mode instead of the SIMD compare and subtract.
 #pragma once
+#include "basalt/kernels/nv_asm.hpp"
 
 namespace gu2 {
 
@@ -33,7 +34,7 @@ __device__ __forceinline__ void int2_at(const uint8_t* p, uint32_t& v0, uint32_t
 // each byte's top bit over the whole byte (__byte_perm takes 3-bit selectors only)
 __device__ __forceinline__ uint32_t prmt_sign(uint32_t x) {
     uint32_t r;
-    asm("prmt.b32 %0, %1, 0, 0xba98;" : "=r"(r) : "r"(x));
+    BASALT_NV_ASM_OR(((r = ::basalt::hip::prmt(x, 0u, 0xba98u))), "prmt.b32 %0, %1, 0, 0xba98;" : "=r"(r) : "r"(x));
     return r;
 }
 // sign byte s (bit j: value j negative): byte j of m0 all ones for bits 0..3, of m1 for bits 4..7
@@ -432,7 +433,7 @@ inline constexpr int kGu2MinBlocks = KC != 160 || TG == 21 || TG == 22 ? 1
 
 // native_gu_multi_kernel's rows, GU2_ROWS a block; the same group stride.  TU: the up rows' type; KC: calls a row.
 template<int TG, int TU = TG, int KC = 80>
-__global__ void __launch_bounds__(256, kGu2MinBlocks<TG, TU, KC>)
+__global__ void __launch_bounds__(256, (kGu2MinBlocks<TG, TU, KC>))
 native_gu2_kernel(const unsigned long long* __restrict__ grp_ptr,
                   const int32_t* __restrict__ grp_start,
                   const int32_t* __restrict__ n_groups,
@@ -444,7 +445,7 @@ native_gu2_kernel(const unsigned long long* __restrict__ grp_ptr,
     pdl_launch_dependents();   // the down kernel may start (it waits for this grid; a no-op on a build below sm_90)
     const int ng = *n_groups;
     if ((int) blockIdx.y >= ng) return;
-    __shared__ alignas(16) uint32_t s_grid_buf[gu2::Fmt2<TG>::kGridWords];
+    __shared__ __align__(16) uint32_t s_grid_buf[gu2::Fmt2<TG>::kGridWords];
     const uint32_t* s_grid = gu2::stage_grid<TG>(s_grid_buf, threadIdx.x);
     const int warp = threadIdx.x >> 5, lane = threadIdx.x & 31;
     const int row = blockIdx.x * GU2_ROWS + 2 * warp;          // rows row, row + 1: both gate or both up
@@ -472,7 +473,7 @@ __host__ __device__ inline bool gu2_usable(const NativeExpertLayout& L, int kc =
 __device__ __forceinline__ void pdl_trigger() { pdl_launch_dependents(); }   // a no-op on a build below sm_90
 
 __device__ __forceinline__ void prefetch_l2(const uint8_t* p, int bytes, int tid) {
-    for (int o = tid * 128; o < bytes; o += 256 * 128) asm volatile("prefetch.global.L2 [%0];" ::"l"(p + o));
+    for (int o = tid * 128; o < bytes; o += 256 * 128) BASALT_NV_ASM_VOLATILE_OR((0), "prefetch.global.L2 [%0];" ::"l"(p + o));
 }
 
 // swiglu_q8_1_entries_kernel's body after the wait

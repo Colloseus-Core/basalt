@@ -5,6 +5,7 @@
 // kernels are Basalt's own.
 #pragma once
 
+#include "basalt/kernels/nv_asm.hpp"
 #include "exl3_in_out.cuh"
 
 #include "basalt/kernels/exl3_kernels.hpp"
@@ -22,7 +23,7 @@ namespace {
 __device__ __forceinline__ void rows_cp_async_ca_4(void* smem_ptr, const void* glob_ptr) {
 #if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 800
     const unsigned smem_addr = (unsigned) __cvta_generic_to_shared(smem_ptr);
-    asm volatile("cp.async.ca.shared.global [%0], [%1], 4;\n" :: "r"(smem_addr), "l"(glob_ptr));
+    BASALT_NV_ASM_VOLATILE_OR((::basalt::hip::cp_async(smem_addr, glob_ptr, 4)), "cp.async.ca.shared.global [%0], [%1], 4;\n" :: "r"(smem_addr), "l"(glob_ptr));
 #else
     *(uint32_t*) smem_ptr = __ldg((const uint32_t*) glob_ptr);
 #endif
@@ -30,14 +31,14 @@ __device__ __forceinline__ void rows_cp_async_ca_4(void* smem_ptr, const void* g
 
 __device__ __forceinline__ void rows_cp_async_commit() {
 #if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 800
-    asm volatile("cp.async.commit_group;\n" ::: "memory");
+    BASALT_NV_ASM_VOLATILE_OR((0), "cp.async.commit_group;\n" ::: "memory");
 #endif
 }
 
 template<int N_WAIT>
 __device__ __forceinline__ void rows_cp_async_wait() {
 #if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 800
-    asm volatile("cp.async.wait_group %0;\n" :: "n"(N_WAIT) : "memory");
+    BASALT_NV_ASM_VOLATILE_OR((0), "cp.async.wait_group %0;\n" :: "n"(N_WAIT) : "memory");
 #endif
 }
 
@@ -68,7 +69,7 @@ struct RowsArgs {
 
 // d += A B on the tensor cores: A 16 x 16 fp16 (four registers of the A fragment), B 16 x 8 fp16, d 16 x 8 fp32.
 __device__ __forceinline__ void mma16816(float (&d)[4], const uint32_t (&a)[4], uint32_t b0, uint32_t b1) {
-    asm volatile("mma.sync.aligned.m16n8k16.row.col.f32.f16.f16.f32 {%0,%1,%2,%3}, {%4,%5,%6,%7}, {%8,%9}, {%0,%1,%2,%3};\n"
+    BASALT_NV_ASM_VOLATILE("mma.sync.aligned.m16n8k16.row.col.f32.f16.f16.f32 {%0,%1,%2,%3}, {%4,%5,%6,%7}, {%8,%9}, {%0,%1,%2,%3};\n"
                  : "+f"(d[0]), "+f"(d[1]), "+f"(d[2]), "+f"(d[3])
                  : "r"(a[0]), "r"(a[1]), "r"(a[2]), "r"(a[3]), "r"(b0), "r"(b1));
 }
@@ -299,7 +300,7 @@ __device__ __forceinline__ void exl3_rows_stage(const RowsArgs& a, unsigned bx, 
         const char* t0 = (const char*) (a.grp_ptr[g0] + moff + m * a.mat_stride) +
                          band_words<K2, N>(band, kt_n) * sizeof(uint32_t);
         for (int o = 128 * threadIdx.x; o < kt_n * tile_stride<K2, N>() * 4; o += 128 * blockDim.x)
-            asm volatile("prefetch.global.L2 [%0];" :: "l"(t0 + o));
+            BASALT_NV_ASM_VOLATILE_OR((0), "prefetch.global.L2 [%0];" :: "l"(t0 + o));
     }
     pdl_wait();
     for (int bi = by; bi < ng; bi += gridDim.y) {

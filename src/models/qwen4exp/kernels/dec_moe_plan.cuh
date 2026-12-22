@@ -4,6 +4,7 @@
 // brings before it.
 #pragma once
 
+#include "basalt/kernels/nv_asm.hpp"
 #include "basalt/models/qwen4exp/kernels/dec_moe.hpp"
 #include "basalt/models/qwen4exp/kernels/verify_kernels.hpp"
 
@@ -19,7 +20,7 @@ static_assert(kVerifyDmMaxRows * 8 <= kDmCap, "a window of the tail's rows fits 
 
 __device__ __forceinline__ unsigned long long dm_clock() {
     unsigned long long t;
-    asm volatile("mov.u64 %0, %%globaltimer;" : "=l"(t));
+    BASALT_NV_ASM_VOLATILE_OR(((t = ::basalt::hip::global_ns())), "mov.u64 %0, %%globaltimer;" : "=l"(t));
     return t;
 }
 

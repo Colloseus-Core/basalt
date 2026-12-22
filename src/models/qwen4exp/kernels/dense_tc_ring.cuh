@@ -2,6 +2,7 @@
 // ring kernel, the 16-row tile kernel (one bulk copy per tile) and the one-column-group kernel with its smem size.
 #pragma once
 
+#include "basalt/kernels/nv_asm.hpp"
 #include "dense_tc_dot.cuh"
 
 #include "basalt/kernels/pdl.hpp"
@@ -45,12 +46,12 @@ __device__ __forceinline__ void dense_tc_block(int blk, int nblk, uint8_t* smem,
             const uintptr_t src = (uintptr_t) (w + (size_t) row * row_bytes + (size_t) c * CB);
             const uintptr_t a0 = src & ~(uintptr_t) 15;
             if (k * 16 < (int) (src - a0) + CB)
-                asm volatile("cp.async.cg.shared.global [%0], [%1], 16;\n"
+                BASALT_NV_ASM_VOLATILE_OR((::basalt::hip::cp_async((unsigned) __cvta_generic_to_shared(dst + r * RS + 16 * k), a0 + 16 * k, 16)), "cp.async.cg.shared.global [%0], [%1], 16;\n"
                              ::"r"((unsigned) __cvta_generic_to_shared(dst + r * RS + 16 * k)), "l"(a0 + 16 * k)
                              : "memory");
         }
     };
-    auto commit = [] { asm volatile("cp.async.commit_group;\n" ::: "memory"); };
+    auto commit = [] { BASALT_NV_ASM_VOLATILE_OR((0), "cp.async.commit_group;\n" ::: "memory"); };
 #pragma unroll
     for (int q = 0; q < S - 1; ++q) {
         if (q < nunits) issue(q);
@@ -88,7 +89,7 @@ __device__ __forceinline__ void dense_tc_block(int blk, int nblk, uint8_t* smem,
                                           : 0.0f;
             }
         }
-        asm volatile("cp.async.wait_group %0;\n" ::"n"(S - 2) : "memory");
+        BASALT_NV_ASM_VOLATILE_OR((0), "cp.async.wait_group %0;\n" ::"n"(S - 2) : "memory");
         __syncthreads();   // unit u is in for every thread; the slot of unit u - 1 is free
         if (u + S - 1 < nunits) issue(u + S - 1);
         commit();
@@ -122,7 +123,7 @@ __device__ __forceinline__ void dense_tc_block(int blk, int nblk, uint8_t* smem,
             }
         }
     }
-    asm volatile("cp.async.wait_group 0;\n" ::: "memory");
+    BASALT_NV_ASM_VOLATILE_OR((0), "cp.async.wait_group 0;\n" ::: "memory");
 }
 #endif
 
@@ -184,18 +185,18 @@ __device__ __forceinline__ void dense_tc_tile_block(int blk, int nblk, uint8_t* 
         if (rs == row_bytes) {
             const uint32_t bytes = (uint32_t) ((rows * row_bytes + 15) & ~15);
             if (lane == 0) {
-                asm volatile("mbarrier.arrive.expect_tx.shared::cta.b64 _, [%0], %1;" ::"r"(bb), "r"(bytes) : "memory");
-                asm volatile("cp.async.bulk.shared::cta.global.mbarrier::complete_tx::bytes [%0], [%1], %2, [%3];"
+                BASALT_NV_ASM_VOLATILE("mbarrier.arrive.expect_tx.shared::cta.b64 _, [%0], %1;" ::"r"(bb), "r"(bytes) : "memory");
+                BASALT_NV_ASM_VOLATILE("cp.async.bulk.shared::cta.global.mbarrier::complete_tx::bytes [%0], [%1], %2, [%3];"
                              ::"r"(sb + (uint32_t) (lo * row_bytes)), "l"(w + (size_t) tile * tb + (size_t) lo * row_bytes),
                              "r"(bytes), "r"(bb) : "memory");
             }
         } else {
             if (lane == 0)
-                asm volatile("mbarrier.arrive.expect_tx.shared::cta.b64 _, [%0], %1;" ::"r"(bb),
+                BASALT_NV_ASM_VOLATILE("mbarrier.arrive.expect_tx.shared::cta.b64 _, [%0], %1;" ::"r"(bb),
                              "r"((uint32_t) (rows * row_bytes)) : "memory");
             __syncwarp();
             if (lane < rows)
-                asm volatile("cp.async.bulk.shared::cta.global.mbarrier::complete_tx::bytes [%0], [%1], %2, [%3];"
+                BASALT_NV_ASM_VOLATILE("cp.async.bulk.shared::cta.global.mbarrier::complete_tx::bytes [%0], [%1], %2, [%3];"
                              ::"r"(sb + (uint32_t) (lane * rs)), "l"(w + (size_t) tile * tb + (size_t) lane * row_bytes),
                              "r"((uint32_t) row_bytes), "r"(bb) : "memory");
         }
@@ -208,8 +209,8 @@ __device__ __forceinline__ void dense_tc_tile_block(int blk, int nblk, uint8_t* 
     if (wp == 0) {
         if (lane == 0) {
             for (int q = 0; q < 2; ++q)
-                asm volatile("mbarrier.init.shared::cta.b64 [%0], 1;" ::"r"((uint32_t) __cvta_generic_to_shared(bar + q)));
-            asm volatile("fence.mbarrier_init.release.cluster;" ::: "memory");
+                BASALT_NV_ASM_VOLATILE("mbarrier.init.shared::cta.b64 [%0], 1;" ::"r"((uint32_t) __cvta_generic_to_shared(bar + q)));
+            BASALT_NV_ASM_VOLATILE("fence.mbarrier_init.release.cluster;" ::: "memory");
         }
         __syncwarp();
             for (int i = 0; i < 2 && i < mine; ++i) issue(i);
@@ -227,7 +228,7 @@ __device__ __forceinline__ void dense_tc_tile_block(int blk, int nblk, uint8_t* 
             uint32_t done = 0;
             const uint32_t bb = (uint32_t) __cvta_generic_to_shared(bar + (i & 1)), par = (uint32_t) (i >> 1) & 1u;
             do {
-                asm volatile("{\n .reg .pred p;\n mbarrier.try_wait.parity.shared::cta.b64 p, [%1], %2;\n"
+                BASALT_NV_ASM_VOLATILE("{\n .reg .pred p;\n mbarrier.try_wait.parity.shared::cta.b64 p, [%1], %2;\n"
                              " selp.u32 %0, 1, 0, p;\n}" : "=r"(done) : "r"(bb), "r"(par) : "memory");
             } while (!done);
         }
@@ -266,7 +267,7 @@ __device__ __forceinline__ void dense_tc_tile_block(int blk, int nblk, uint8_t* 
         if (i == mine - 1) pdl_launch_dependents();
         __syncthreads();   // the slot is read and the warp sums are in
         if (wp == 0 && i + 2 < mine) {
-            asm volatile("fence.proxy.async.shared::cta;" ::: "memory");
+            BASALT_NV_ASM_VOLATILE("fence.proxy.async.shared::cta;" ::: "memory");
             issue(i + 2);
         }
         if (tid < 16 * kMaxCols) {
@@ -322,15 +323,15 @@ __device__ __forceinline__ void dense_tc_one_block(int blk, int split, uint8_t* 
     if constexpr (TYPE == 21)
         for (int i = tid; i < 512; i += NW * 32) grid[i] = iq3s_grid[i];
     if (tid == 0) {
-        asm volatile("mbarrier.init.shared::cta.b64 [%0], 1;" ::"r"(bb));
-        asm volatile("fence.mbarrier_init.release.cluster;" ::: "memory");
+        BASALT_NV_ASM_VOLATILE("mbarrier.init.shared::cta.b64 [%0], 1;" ::"r"(bb));
+        BASALT_NV_ASM_VOLATILE("fence.mbarrier_init.release.cluster;" ::: "memory");
         // rows past n_out are not copied (and never stored)
-            asm volatile("mbarrier.arrive.expect_tx.shared::cta.b64 _, [%0], %1;" ::"r"(bb),
+            BASALT_NV_ASM_VOLATILE("mbarrier.arrive.expect_tx.shared::cta.b64 _, [%0], %1;" ::"r"(bb),
                          "r"((uint32_t) (max(rows, 0) * row_bytes)) : "memory");
     }
     __syncthreads();
     if (tid >= lo && tid < lo + rows)   // one bulk copy per row, at a stride that spreads the rows over the banks
-        asm volatile("cp.async.bulk.shared::cta.global.mbarrier::complete_tx::bytes [%0], [%1], %2, [%3];"
+        BASALT_NV_ASM_VOLATILE("cp.async.bulk.shared::cta.global.mbarrier::complete_tx::bytes [%0], [%1], %2, [%3];"
                      ::"r"((uint32_t) __cvta_generic_to_shared(slot + tid * rs)),
                      "l"(w + (size_t) (row0 + tid) * row_bytes), "r"((uint32_t) row_bytes), "r"(bb) : "memory");
     pdl_wait();
@@ -363,7 +364,7 @@ __device__ __forceinline__ void dense_tc_one_block(int blk, int split, uint8_t* 
     {
         uint32_t done = 0;
         do {
-            asm volatile("{\n .reg .pred p;\n mbarrier.try_wait.parity.shared::cta.b64 p, [%1], %2;\n"
+            BASALT_NV_ASM_VOLATILE("{\n .reg .pred p;\n mbarrier.try_wait.parity.shared::cta.b64 p, [%1], %2;\n"
                          " selp.u32 %0, 1, 0, p;\n}" : "=r"(done) : "r"(bb), "r"(0u) : "memory");
         } while (!done);
     }

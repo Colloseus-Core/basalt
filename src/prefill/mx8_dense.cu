@@ -18,6 +18,7 @@
 // reads it.
 //
 // The ldmatrix, mbarrier and TMA primitives are fp8_tma/common.cuh's.
+#include "basalt/kernels/nv_asm.hpp"
 #include "basalt/prefill/mx8_dense.hpp"
 
 #include "basalt/kernels/fp8_tma/common.cuh"
@@ -106,7 +107,7 @@ __device__ __forceinline__ void quad_transpose(unsigned (&w)[4], int q) {
 __device__ __forceinline__ void mma_mx(float (&c)[4], const unsigned (&a)[4], unsigned b0, unsigned b1, unsigned sfa,
                                        unsigned sfb, unsigned short bid) {
     constexpr unsigned short tid = 0;
-    asm volatile("mma.sync.aligned.kind::mxf8f6f4.block_scale.scale_vec::1X.m16n8k32.row.col.f32.e4m3.e4m3.f32.ue8m0 "
+    BASALT_NV_ASM_VOLATILE("mma.sync.aligned.kind::mxf8f6f4.block_scale.scale_vec::1X.m16n8k32.row.col.f32.e4m3.e4m3.f32.ue8m0 "
                  "{%0,%1,%2,%3}, {%4,%5,%6,%7}, {%8,%9}, {%0,%1,%2,%3}, {%10}, {%11,%12}, {%13}, {%14,%15};\n"
                  : "+f"(c[0]), "+f"(c[1]), "+f"(c[2]), "+f"(c[3])
                  : "r"(a[0]), "r"(a[1]), "r"(a[2]), "r"(a[3]), "r"(b0), "r"(b1), "r"(sfa), "h"(bid), "h"(tid), "r"(sfb),
@@ -117,7 +118,7 @@ __device__ __forceinline__ int sw(int row, int byte) { return row * BK + (byte ^
 
 __device__ __forceinline__ void tma_load_3d(void* destination, const CUtensorMap* map, int c0, int c1, int c2,
                                             std::uint64_t* barrier) {
-    asm volatile("cp.async.bulk.tensor.3d.shared::cta.global.tile.mbarrier::complete_tx::bytes "
+    BASALT_NV_ASM_VOLATILE("cp.async.bulk.tensor.3d.shared::cta.global.tile.mbarrier::complete_tx::bytes "
                  "[%0], [%1, {%2, %3, %4}], [%5];"
                  :
                  : "r"(ft::smem_addr(destination)), "l"(map), "r"(c0), "r"(c1), "r"(c2), "r"(ft::smem_addr(barrier))

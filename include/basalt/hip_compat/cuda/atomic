@@ -1,0 +1,18 @@
+// include/basalt/hip_compat/cuda/atomic - the part of libcu++'s atomics the engine uses, at system scope.
+#pragma once
+#include "../cuda_runtime.h"
+namespace cuda {
+enum memory_order { memory_order_relaxed = __ATOMIC_RELAXED, memory_order_acquire = __ATOMIC_ACQUIRE, memory_order_release = __ATOMIC_RELEASE };
+enum thread_scope { thread_scope_system };
+template <typename T, thread_scope S>
+struct atomic_ref {
+    T* p;
+    __device__ explicit atomic_ref(T& v) : p(&v) {}
+    __device__ T load(memory_order o) const { return o == memory_order_acquire ? __atomic_load_n(p, __ATOMIC_ACQUIRE) : __atomic_load_n(p, __ATOMIC_RELAXED); }
+    __device__ void store(T v, memory_order o) const {
+        if (o == memory_order_release) __atomic_store_n(p, v, __ATOMIC_RELEASE);
+        else __atomic_store_n(p, v, __ATOMIC_RELAXED);
+    }
+};
+__device__ inline void atomic_thread_fence(memory_order, thread_scope) { __atomic_thread_fence(__ATOMIC_SEQ_CST); }
+}  // namespace cuda

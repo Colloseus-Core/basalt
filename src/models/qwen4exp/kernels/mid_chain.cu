@@ -3,6 +3,7 @@
 // Its own translation unit: the device code of dense_tc.cu / gdn_window.cu / hc_fused.cu (and the helpers of
 // attn_chain_kernel.cuh's phase code) without their host sides.  Built WITHOUT fast math, like them.
 #define FZ_DEV_ONLY
+#include "basalt/kernels/nv_asm.hpp"
 #include "hc_fused.cu"
 #define smem smem_dtc
 #include "dense_tc.cu"
@@ -42,9 +43,9 @@ bool tmap_2d(CUtensorMap* m, const void* base, CUtensorMapDataType ty, uint64_t 
 namespace mkc {
 
 __device__ __forceinline__ void ldgsts4(void* dst, const void* src) {
-    asm volatile("cp.async.ca.shared.global [%0], [%1], 4;" ::"r"(smem_u32(dst)), "l"(src) : "memory");
+    BASALT_NV_ASM_VOLATILE_OR((::basalt::hip::cp_async(smem_u32(dst), src, 4)), "cp.async.ca.shared.global [%0], [%1], 4;" ::"r"(smem_u32(dst)), "l"(src) : "memory");
 }
-__device__ __forceinline__ void ldgsts_wait() { asm volatile("cp.async.wait_all;" ::: "memory"); }
+__device__ __forceinline__ void ldgsts_wait() { BASALT_NV_ASM_VOLATILE_OR((0), "cp.async.wait_all;" ::: "memory"); }
 // the int8-row scale of `row`, past the n_out rows of row_bytes codes
 __device__ __forceinline__ const float* i8row_scale(const uint8_t* w, int n_out, size_t row_bytes, int row) {
     return reinterpret_cast<const float*>(w + (size_t) n_out * row_bytes) + row;
@@ -139,7 +140,7 @@ __device__ __forceinline__ void out_xfrag(XFrag (&xf)[2], const uint8_t* xsm, in
 
 __device__ __forceinline__ void stamp_at(const MP& p, int b, int pt) {
     unsigned long long t;
-    asm volatile("mov.u64 %0, %%globaltimer;" : "=l"(t));
+    BASALT_NV_ASM_VOLATILE_OR(((t = ::basalt::hip::global_ns())), "mov.u64 %0, %%globaltimer;" : "=l"(t));
     p.stamps[((size_t) p.lay * kMidStampCtas + b) * kMidStampPts + pt] = t;
 }
 

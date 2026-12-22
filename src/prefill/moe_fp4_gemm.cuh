@@ -2,6 +2,7 @@
 // tiles and the tails kernel.
 #pragma once
 
+#include "basalt/kernels/nv_asm.hpp"
 #include "moe_fp4_common.cuh"
 
 #include <cuda_fp16.h>
@@ -62,20 +63,20 @@ __device__ __forceinline__ float swiglu_cap(float g, float u, float4 s, float cg
     float gc = g;
     if (cg > 0.0f) {
         float tg;
-        asm("tanh.approx.f32 %0, %1;" : "=f"(tg) : "f"(g * inv_cg));
+        BASALT_NV_ASM_OR(((tg = tanhf((g * inv_cg)))), "tanh.approx.f32 %0, %1;" : "=f"(tg) : "f"(g * inv_cg));
         gc = cg * tg;
     }
     float uc = u;
     if (cu > 0.0f) {
         float tu;
-        asm("tanh.approx.f32 %0, %1;" : "=f"(tu) : "f"(u * inv_cu));
+        BASALT_NV_ASM_OR(((tu = tanhf((u * inv_cu)))), "tanh.approx.f32 %0, %1;" : "=f"(tu) : "f"(u * inv_cu));
         uc = cu * tu;
     }
     float t, e, d, sig;
-    asm("mul.rn.ftz.f32 %0, %1, 0fBFB8AA3B;" : "=f"(t) : "f"(g));
-    asm("ex2.approx.ftz.f32 %0, %1;" : "=f"(e) : "f"(t));
-    asm("add.rn.ftz.f32 %0, %1, 0f3F800000;" : "=f"(d) : "f"(e));
-    asm("rcp.approx.ftz.f32 %0, %1;" : "=f"(sig) : "f"(d));
+    BASALT_NV_ASM_OR(((t = (g) * (-1.4426950216293334961f))), "mul.rn.ftz.f32 %0, %1, 0fBFB8AA3B;" : "=f"(t) : "f"(g));
+    BASALT_NV_ASM_OR(((e = exp2f((t)))), "ex2.approx.ftz.f32 %0, %1;" : "=f"(e) : "f"(t));
+    BASALT_NV_ASM_OR(((d = (e) + (1.0f))), "add.rn.ftz.f32 %0, %1, 0f3F800000;" : "=f"(d) : "f"(e));
+    BASALT_NV_ASM_OR(((sig = 1.0f / (d))), "rcp.approx.ftz.f32 %0, %1;" : "=f"(sig) : "f"(d));
     return __fmul_rn(__fmul_rn(gc, sig), uc) * s.z;
 }
 
@@ -99,15 +100,15 @@ __device__ __forceinline__ float flat_gate(const GemmArgs& a, float g, float u, 
 
 __device__ __forceinline__ float swiglu_tail(float g, float u, float4 s) {
     float g1, u1, t, e, d, rc, q, p, h;
-    asm("mul.rn.ftz.f32 %0, %1, %2;" : "=f"(g1) : "f"(g), "f"(s.x));
-    asm("mul.rn.ftz.f32 %0, %1, %2;" : "=f"(u1) : "f"(u), "f"(s.y));
-    asm("mul.rn.ftz.f32 %0, %1, 0fBFB8AA3B;" : "=f"(t) : "f"(g1));
-    asm("ex2.approx.ftz.f32 %0, %1;" : "=f"(e) : "f"(t));
-    asm("add.rn.ftz.f32 %0, %1, 0f3F800000;" : "=f"(d) : "f"(e));
-    asm("rcp.approx.ftz.f32 %0, %1;" : "=f"(rc) : "f"(d));
-    asm("mul.rn.ftz.f32 %0, %1, %2;" : "=f"(q) : "f"(g1), "f"(rc));
-    asm("mul.rn.ftz.f32 %0, %1, %2;" : "=f"(p) : "f"(u1), "f"(q));
-    asm("mul.rn.ftz.f32 %0, %1, %2;" : "=f"(h) : "f"(s.z), "f"(p));
+    BASALT_NV_ASM_OR(((g1 = (g) * (s.x))), "mul.rn.ftz.f32 %0, %1, %2;" : "=f"(g1) : "f"(g), "f"(s.x));
+    BASALT_NV_ASM_OR(((u1 = (u) * (s.y))), "mul.rn.ftz.f32 %0, %1, %2;" : "=f"(u1) : "f"(u), "f"(s.y));
+    BASALT_NV_ASM_OR(((t = (g1) * (-1.4426950216293334961f))), "mul.rn.ftz.f32 %0, %1, 0fBFB8AA3B;" : "=f"(t) : "f"(g1));
+    BASALT_NV_ASM_OR(((e = exp2f((t)))), "ex2.approx.ftz.f32 %0, %1;" : "=f"(e) : "f"(t));
+    BASALT_NV_ASM_OR(((d = (e) + (1.0f))), "add.rn.ftz.f32 %0, %1, 0f3F800000;" : "=f"(d) : "f"(e));
+    BASALT_NV_ASM_OR(((rc = 1.0f / (d))), "rcp.approx.ftz.f32 %0, %1;" : "=f"(rc) : "f"(d));
+    BASALT_NV_ASM_OR(((q = (g1) * (rc))), "mul.rn.ftz.f32 %0, %1, %2;" : "=f"(q) : "f"(g1), "f"(rc));
+    BASALT_NV_ASM_OR(((p = (u1) * (q))), "mul.rn.ftz.f32 %0, %1, %2;" : "=f"(p) : "f"(u1), "f"(q));
+    BASALT_NV_ASM_OR(((h = (s.z) * (p))), "mul.rn.ftz.f32 %0, %1, %2;" : "=f"(h) : "f"(s.z), "f"(p));
     return h;
 }
 

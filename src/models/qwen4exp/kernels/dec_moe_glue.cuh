@@ -4,6 +4,7 @@
 // brings before it.
 #pragma once
 
+#include "basalt/kernels/nv_asm.hpp"
 #include "dec_moe_plan.cuh"
 
 #include "basalt/models/qwen4exp/kernels/dec_moe.hpp"
@@ -135,7 +136,7 @@ __device__ void dm_glue_ring(const DmRouteArgs& a, const void* xq, int tid) {
 
 __device__ __forceinline__ unsigned dm_ld_acquire(const unsigned* p) {
     unsigned v;
-    asm volatile("ld.acquire.gpu.global.u32 %0, [%1];" : "=r"(v) : "l"(p) : "memory");
+    BASALT_NV_ASM_VOLATILE_OR((::basalt::hip::ld_acquire<uint32_t>(v, p)), "ld.acquire.gpu.global.u32 %0, [%1];" : "=r"(v) : "l"(p) : "memory");
     return v;
 }
 
@@ -227,7 +228,7 @@ __global__ void __launch_bounds__(256, 2) dm_glue_gu_kernel(DmGlueArgs a, Native
     __shared__ uint16_t s_gs[kDmGlueExperts];
     __shared__ int2 s_wtot[kDmWarps];
     __shared__ int s_dup;
-    __shared__ alignas(16) uint32_t s_grid_buf[gu2::Fmt2<TG>::kGridWords];
+    __shared__ __align__(16) uint32_t s_grid_buf[gu2::Fmt2<TG>::kGridWords];
     const int tid = threadIdx.x, n = a.n_tok * a.k;
     const bool lead = blockIdx.x == 0;
     if (!lead) pdl_trigger();   // the lead block lets the SwiGLU and down launches start once the plan is out
@@ -238,8 +239,8 @@ __global__ void __launch_bounds__(256, 2) dm_glue_gu_kernel(DmGlueArgs a, Native
             return;
         }
         if (tid < 32 && tid * 32 < a.n_expert) {   // the layer's residency rows into L2
-            asm volatile("prefetch.global.L2 [%0];" ::"l"(a.ring.res0 + tid * 32));
-            if (a.ring.res1 != nullptr) asm volatile("prefetch.global.L2 [%0];" ::"l"(a.ring.res1 + tid * 32));
+            BASALT_NV_ASM_VOLATILE_OR((0), "prefetch.global.L2 [%0];" ::"l"(a.ring.res0 + tid * 32));
+            if (a.ring.res1 != nullptr) BASALT_NV_ASM_VOLATILE_OR((0), "prefetch.global.L2 [%0];" ::"l"(a.ring.res1 + tid * 32));
         }
         pdl_wait();
         dm_glue_ring(a.ring, a.xq, tid);
@@ -251,7 +252,7 @@ __global__ void __launch_bounds__(256, 2) dm_glue_gu_kernel(DmGlueArgs a, Native
     if (tid == 0) s_dup = 0;
     const uint32_t* s_grid = gu2::stage_grid<TG>(s_grid_buf, tid);
     if (tid == 0 && (int) blockIdx.x * 16 < a.n_expert)   // the layer's table into L2
-        asm volatile("prefetch.global.L2 [%0];" ::"l"(a.ptab + blockIdx.x * 16));
+        BASALT_NV_ASM_VOLATILE_OR((0), "prefetch.global.L2 [%0];" ::"l"(a.ptab + blockIdx.x * 16));
     const int tok = tid / a.k, warp = tid >> 5, lane = tid & 31;
     __syncthreads();   // the masks are zero before any entry marks one
     pdl_wait();

@@ -4,6 +4,7 @@
 // brings before it.
 #pragma once
 
+#include "basalt/kernels/nv_asm.hpp"
 #include "dec_moe_experts.cuh"
 
 #include "basalt/models/qwen4exp/kernels/dec_moe.hpp"
@@ -42,7 +43,7 @@ __device__ __forceinline__ bool dm_grid_sync(const DmWatch& w, unsigned int* bar
         bool ok = true;
         unsigned int v, spins = 0;
         while (true) {
-            asm volatile("ld.acquire.gpu.u32 %0, [%1];" : "=r"(v) : "l"(bar) : "memory");
+            BASALT_NV_ASM_VOLATILE_OR((::basalt::hip::ld_acquire<uint32_t>(v, bar)), "ld.acquire.gpu.u32 %0, [%1];" : "=r"(v) : "l"(bar) : "memory");
             if (v >= target) break;
             spin_pause();
             if ((++spins & 255u) != 0u) continue;

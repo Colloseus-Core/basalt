@@ -9,6 +9,7 @@
 // BF16 scale per row; out[token][row] = sum_k x[token][k] * w[row][k] * x_scale[token] * w_scale[row].
 #pragma once
 
+#include "basalt/kernels/nv_asm.hpp"
 #include "basalt/kernels/fp8_tma/common.cuh"
 
 #include <cstring>
@@ -798,7 +799,7 @@ struct SwiGluTokenMajorMmaEpilogue {
         const int tid = static_cast<int>(threadIdx.x) - producers, warp = tid >> 5, lane = tid & 31;
         const auto synchronize = [] {
             if constexpr (producers)
-                asm volatile("bar.sync 1, %0;" ::"r"(threads) : "memory");
+                BASALT_NV_ASM_VOLATILE("bar.sync 1, %0;" ::"r"(threads) : "memory");
             else
                 __syncthreads();
         };
@@ -883,7 +884,7 @@ struct SharedA8Epilogue {
         const int row = (warp % S::kWarpsRows) * S::kWarpRows + 2 * (lane & 3);
         const auto synchronize = [] {
             if constexpr (producers)
-                asm volatile("bar.sync 1, %0;" : : "r"(threads) : "memory");
+                BASALT_NV_ASM_VOLATILE("bar.sync 1, %0;" : : "r"(threads) : "memory");
             else
                 __syncthreads();
         };

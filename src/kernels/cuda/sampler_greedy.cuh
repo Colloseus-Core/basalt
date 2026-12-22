@@ -2,6 +2,7 @@
 // thread-block-cluster argmax with its top-probability variant.
 #pragma once
 
+#include "basalt/kernels/nv_asm.hpp"
 #include "sampler_common.cuh"
 
 #include "basalt/kernels/sampler.hpp"
@@ -131,8 +132,8 @@ __global__ void __launch_bounds__(kAmThreads) sampler_greedy_cluster_kernel(cons
     __shared__ float cv[kAmCtas];    // on CTA 0: each CTA's result
     __shared__ int ci[kAmCtas];
     unsigned rank;
-    asm volatile("mov.u32 %0, %%cluster_ctarank;\n" : "=r"(rank));
-    asm volatile("barrier.cluster.arrive.relaxed.aligned;\n" ::: "memory");
+    BASALT_NV_ASM_VOLATILE("mov.u32 %0, %%cluster_ctarank;\n" : "=r"(rank));
+    BASALT_NV_ASM_VOLATILE("barrier.cluster.arrive.relaxed.aligned;\n" ::: "memory");
     const float* l = logits + (size_t) blockIdx.y * n_vocab;
     float bv = __int_as_float(0xff800000);   // -inf; `n_vocab` is "no candidate", as in sampler_greedy_kernel
     int best = n_vocab;
@@ -157,17 +158,17 @@ __global__ void __launch_bounds__(kAmThreads) sampler_greedy_cluster_kernel(cons
         for (int off = 16; off > 0; off >>= 1)
             am_merge(__shfl_down_sync(0xFFFFFFFFu, bv, off), __shfl_down_sync(0xFFFFFFFFu, best, off), bv, best);
     }
-    asm volatile("barrier.cluster.wait.acquire.aligned;\n" ::: "memory");   // CTA 0 runs
+    BASALT_NV_ASM_VOLATILE("barrier.cluster.wait.acquire.aligned;\n" ::: "memory");   // CTA 0 runs
     if (threadIdx.x == 0) {
         uint64_t a;
-        asm volatile("mapa.u64 %0, %1, %2;\n" : "=l"(a) : "l"((uint64_t) &cv[rank]), "r"(0u));
+        BASALT_NV_ASM_VOLATILE("mapa.u64 %0, %1, %2;\n" : "=l"(a) : "l"((uint64_t) &cv[rank]), "r"(0u));
         *reinterpret_cast<float*>(a) = bv;
-        asm volatile("mapa.u64 %0, %1, %2;\n" : "=l"(a) : "l"((uint64_t) &ci[rank]), "r"(0u));
+        BASALT_NV_ASM_VOLATILE("mapa.u64 %0, %1, %2;\n" : "=l"(a) : "l"((uint64_t) &ci[rank]), "r"(0u));
         *reinterpret_cast<int*>(a) = best;
     }
-    asm volatile("barrier.cluster.arrive.release.aligned;\n" ::: "memory");
+    BASALT_NV_ASM_VOLATILE("barrier.cluster.arrive.release.aligned;\n" ::: "memory");
     if (rank != 0) return;
-    asm volatile("barrier.cluster.wait.acquire.aligned;\n" ::: "memory");
+    BASALT_NV_ASM_VOLATILE("barrier.cluster.wait.acquire.aligned;\n" ::: "memory");
     if (warp == 0) {
         bv = lane < kAmCtas ? cv[lane] : __int_as_float(0xff800000);
         best = lane < kAmCtas ? ci[lane] : n_vocab;
@@ -197,8 +198,8 @@ __global__ void __launch_bounds__(kAmThreads) sampler_greedy_top_prob_cluster_ke
     __shared__ float part[32];
     __shared__ int pick;
     unsigned rank;
-    asm volatile("mov.u32 %0, %%cluster_ctarank;\n" : "=r"(rank));
-    asm volatile("barrier.cluster.arrive.relaxed.aligned;\n" ::: "memory");
+    BASALT_NV_ASM_VOLATILE("mov.u32 %0, %%cluster_ctarank;\n" : "=r"(rank));
+    BASALT_NV_ASM_VOLATILE("barrier.cluster.arrive.relaxed.aligned;\n" ::: "memory");
     const float* l = logits + (size_t) blockIdx.y * n_vocab;
     float bv = __int_as_float(0xff800000);
     int best = n_vocab;
@@ -223,17 +224,17 @@ __global__ void __launch_bounds__(kAmThreads) sampler_greedy_top_prob_cluster_ke
         for (int off = 16; off > 0; off >>= 1)
             am_merge(__shfl_down_sync(0xFFFFFFFFu, bv, off), __shfl_down_sync(0xFFFFFFFFu, best, off), bv, best);
     }
-    asm volatile("barrier.cluster.wait.acquire.aligned;\n" ::: "memory");
+    BASALT_NV_ASM_VOLATILE("barrier.cluster.wait.acquire.aligned;\n" ::: "memory");
     if (threadIdx.x == 0) {
         uint64_t a;
-        asm volatile("mapa.u64 %0, %1, %2;\n" : "=l"(a) : "l"((uint64_t) &cv[rank]), "r"(0u));
+        BASALT_NV_ASM_VOLATILE("mapa.u64 %0, %1, %2;\n" : "=l"(a) : "l"((uint64_t) &cv[rank]), "r"(0u));
         *reinterpret_cast<float*>(a) = bv;
-        asm volatile("mapa.u64 %0, %1, %2;\n" : "=l"(a) : "l"((uint64_t) &ci[rank]), "r"(0u));
+        BASALT_NV_ASM_VOLATILE("mapa.u64 %0, %1, %2;\n" : "=l"(a) : "l"((uint64_t) &ci[rank]), "r"(0u));
         *reinterpret_cast<int*>(a) = best;
     }
-    asm volatile("barrier.cluster.arrive.release.aligned;\n" ::: "memory");
+    BASALT_NV_ASM_VOLATILE("barrier.cluster.arrive.release.aligned;\n" ::: "memory");
     if (rank != 0) return;
-    asm volatile("barrier.cluster.wait.acquire.aligned;\n" ::: "memory");
+    BASALT_NV_ASM_VOLATILE("barrier.cluster.wait.acquire.aligned;\n" ::: "memory");
     if (warp == 0) {
         bv = lane < kAmCtas ? cv[lane] : __int_as_float(0xff800000);
         best = lane < kAmCtas ? ci[lane] : n_vocab;

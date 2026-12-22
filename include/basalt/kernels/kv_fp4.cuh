@@ -2,6 +2,7 @@
 // normalized 256-point Hadamard transform the keys are turned by.  Device inlines only.
 #pragma once
 
+#include "basalt/kernels/nv_asm.hpp"
 #include <cuda_fp16.h>
 #include <cuda_fp8.h>
 
@@ -62,7 +63,7 @@ __device__ __forceinline__ uint4 kv4_decode8(uint32_t codes, uint32_t scale_byte
     const unsigned short sh = __nv_cvt_fp8_to_halfraw((__nv_fp8_storage_t) scale_byte, __NV_E4M3).x;
     const unsigned sc2 = (unsigned) sh | ((unsigned) sh << 16);
     uint4 out;
-    asm("{\n"
+    BASALT_NV_ASM("{\n"
         ".reg .b8 b0, b1, b2, b3;\n"
         ".reg .b32 t0, t1, t2, t3;\n"
         "mov.b32 {b0, b1, b2, b3}, %4;\n"

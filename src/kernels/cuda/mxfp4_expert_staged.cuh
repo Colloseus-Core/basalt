@@ -79,8 +79,8 @@ __global__ void __launch_bounds__(256) native_gu_staged_kernel(
     const int32_t* __restrict__ n_groups, const int32_t* __restrict__ ent_tok, const block_q8_1* __restrict__ xq,
     NativeExpertLayout L, float* __restrict__ gate, float* __restrict__ up) {
     constexpr int entries = 4;
-    __shared__ alignas(16) uint8_t sw[8 * 1632];
-    __shared__ alignas(16) uint8_t sx[entries * 24 * 36];
+    __shared__ __align__(16) uint8_t sw[8 * 1632];
+    __shared__ __align__(16) uint8_t sx[entries * 24 * 36];
     const int warp = threadIdx.x >> 5, lane = threadIdx.x & 31;
     pdl_wait();
     const int ng = *n_groups;
@@ -166,8 +166,8 @@ __global__ void __launch_bounds__(256) native_down_staged_kernel(const unsigned 
     // Staging three entries alongside eight weight rows takes 31,232 bytes.
     // Three blocks can share an SM. Each row stays staged across all its entries.
     constexpr int entries = 3;
-    __shared__ alignas(16) uint8_t buf[kStBuf];
-    __shared__ alignas(16) uint8_t shq[entries * (kStNff / 32) * 36];
+    __shared__ __align__(16) uint8_t buf[kStBuf];
+    __shared__ __align__(16) uint8_t shq[entries * (kStNff / 32) * 36];
     const int warp = threadIdx.x >> 5, lane = threadIdx.x & 31;
     const int r = blockIdx.x * 8 + warp;
     uint8_t* wr = buf + warp * kStDnBytes;
@@ -229,8 +229,8 @@ native_gu_relu2_halfwarp_kernel(const unsigned long long* __restrict__ grp_ptr, 
                                 uint32_t* __restrict__ act_mask) {
     constexpr int kEnt = 4;
     __shared__ float tile[kEnt * 32];
-    __shared__ alignas(16) uint8_t stage[32 * 408];
-    __shared__ alignas(16) uint8_t sx[kEnt * 864];
+    __shared__ __align__(16) uint8_t stage[32 * 408];
+    __shared__ __align__(16) uint8_t sx[kEnt * 864];
     const int warp = threadIdx.x >> 5, lane = threadIdx.x & 31, l = lane & 15, pair = (lane >> 4) * 2;
     pdl_wait();
     const int ngrp = *n_groups;

@@ -1,6 +1,7 @@
 // src/kernels/cuda/gqa_prompt_f16.cuh - the prompt attention of gqa_attn.cu over the fp16 cache.
 #pragma once
 
+#include "basalt/kernels/nv_asm.hpp"
 #include "gqa_decode.cuh"
 #include "gqa_mma.cuh"
 #include "gqa_prompt_common.cuh"
@@ -74,7 +75,7 @@ __global__ void __launch_bounds__(PNW * 32) prompt_f16_kernel(const float* __res
             cp16(&sm.k[r][c], kv_head(fa ? (const __half*) far_kv.k : kc, fa ? 0 : cs, cell, n_kv, kvh, HD) + c, ok);
             cp16(&sm.v[r][c], kv_head(fa ? (const __half*) far_kv.v : vc, fa ? 0 : cs, cell, n_kv, kvh, HD) + c, ok);
         }
-        asm volatile("cp.async.commit_group;\ncp.async.wait_group 0;\n" ::: "memory");
+        BASALT_NV_ASM_VOLATILE_OR((0), "cp.async.commit_group;\ncp.async.wait_group 0;\n" ::: "memory");
         __syncthreads();
 
         // S = Q K^T for the warp's 16 rows and the tile's 32 cells (four 8-cell tiles)

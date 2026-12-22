@@ -2,6 +2,7 @@
 // cluster (SEL_CLUSTER: code only for targets with clusters, a trap elsewhere).
 #pragma once
 
+#include "basalt/kernels/nv_asm.hpp"
 #include "qsa_select_common.cuh"
 
 #include "basalt/kernels/pdl.hpp"
@@ -54,11 +55,11 @@ constexpr int64_t cluster_max_blocks() {
 #endif
 
 #if SEL_CLUSTER
-__device__ __forceinline__ void cl_arrive() { asm volatile("barrier.cluster.arrive.release.aligned;\n" ::: "memory"); }
-__device__ __forceinline__ void cl_wait() { asm volatile("barrier.cluster.wait.acquire.aligned;\n" ::: "memory"); }
+__device__ __forceinline__ void cl_arrive() { BASALT_NV_ASM_VOLATILE("barrier.cluster.arrive.release.aligned;\n" ::: "memory"); }
+__device__ __forceinline__ void cl_wait() { BASALT_NV_ASM_VOLATILE("barrier.cluster.wait.acquire.aligned;\n" ::: "memory"); }
 __device__ __forceinline__ unsigned cl_rank() {
     unsigned r;
-    asm volatile("mov.u32 %0, %%cluster_ctarank;\n" : "=r"(r));
+    BASALT_NV_ASM_VOLATILE("mov.u32 %0, %%cluster_ctarank;\n" : "=r"(r));
     return r;
 }
 // exclusive block scan of a 64-bit value over CL_T threads; `total` = the CTA's sum
@@ -93,33 +94,33 @@ __device__ __forceinline__ unsigned long long cl_excl_scan64(unsigned long long 
 #if SEL_CLUSTER
 __device__ __forceinline__ uint32_t smem_u32(const void* p) { return (uint32_t) __cvta_generic_to_shared(p); }
 __device__ __forceinline__ void mbar_init(uint32_t a, int count) {
-    asm volatile("mbarrier.init.shared::cta.b64 [%0], %1;\n" ::"r"(a), "r"(count) : "memory");
+    BASALT_NV_ASM_VOLATILE("mbarrier.init.shared::cta.b64 [%0], %1;\n" ::"r"(a), "r"(count) : "memory");
 }
 __device__ __forceinline__ void mbar_expect(uint32_t a, uint32_t bytes) {
-    asm volatile("mbarrier.arrive.expect_tx.shared::cta.b64 _, [%0], %1;\n" ::"r"(a), "r"(bytes) : "memory");
+    BASALT_NV_ASM_VOLATILE("mbarrier.arrive.expect_tx.shared::cta.b64 _, [%0], %1;\n" ::"r"(a), "r"(bytes) : "memory");
 }
 __device__ __forceinline__ void mbar_wait(uint32_t a) {   // phase 0 of a barrier used once
-    asm volatile(
+    BASALT_NV_ASM_VOLATILE(
         "{\n .reg .pred P1;\n LAB_WAIT:\n mbarrier.try_wait.parity.shared::cta.b64 P1, [%0], 0;\n @P1 bra DONE;\n bra LAB_WAIT;\n DONE:\n}\n" ::"r"(a)
         : "memory");
 }
 __device__ __forceinline__ uint32_t cl_map32(uint32_t a, unsigned rank) {   // a in CTA `rank`'s shared memory
     uint32_t o;
-    asm volatile("mapa.shared::cluster.u32 %0, %1, %2;\n" : "=r"(o) : "r"(a), "r"(rank));
+    BASALT_NV_ASM_VOLATILE("mapa.shared::cluster.u32 %0, %1, %2;\n" : "=r"(o) : "r"(a), "r"(rank));
     return o;
 }
 // stores into another CTA's shared memory that add their bytes to that CTA's mbarrier
 __device__ __forceinline__ void st_async4(uint32_t dst, int4 v, uint32_t dst_bar) {
-    asm volatile("st.async.weak.shared::cluster.mbarrier::complete_tx::bytes.v4.b32 [%0], {%1, %2, %3, %4}, [%5];\n" ::"r"(dst),
+    BASALT_NV_ASM_VOLATILE("st.async.weak.shared::cluster.mbarrier::complete_tx::bytes.v4.b32 [%0], {%1, %2, %3, %4}, [%5];\n" ::"r"(dst),
                  "r"(v.x), "r"(v.y), "r"(v.z), "r"(v.w), "r"(dst_bar)
                  : "memory");
 }
 __device__ __forceinline__ void st_async1(uint32_t dst, int v, uint32_t dst_bar) {
-    asm volatile("st.async.weak.shared::cluster.mbarrier::complete_tx::bytes.b32 [%0], %1, [%2];\n" ::"r"(dst), "r"(v), "r"(dst_bar)
+    BASALT_NV_ASM_VOLATILE("st.async.weak.shared::cluster.mbarrier::complete_tx::bytes.b32 [%0], %1, [%2];\n" ::"r"(dst), "r"(v), "r"(dst_bar)
                  : "memory");
 }
 __device__ __forceinline__ void st_async2(uint32_t dst, unsigned long long v, uint32_t dst_bar) {
-    asm volatile("st.async.weak.shared::cluster.mbarrier::complete_tx::bytes.v2.b32 [%0], {%1, %2}, [%3];\n" ::"r"(dst),
+    BASALT_NV_ASM_VOLATILE("st.async.weak.shared::cluster.mbarrier::complete_tx::bytes.v2.b32 [%0], {%1, %2}, [%3];\n" ::"r"(dst),
                  "r"((uint32_t) v), "r"((uint32_t) (v >> 32)), "r"(dst_bar)
                  : "memory");
 }
@@ -157,7 +158,7 @@ __global__ void __launch_bounds__(CL_T) block_topk_cluster_kernel(const float* _
     const int t = threadIdx.x, lane = t & 31, warp = t >> 5;
     if (t == 0) {
         for (int i = 0; i < 13; ++i) mbar_init(smem_u32(&mbar[i]), 1);
-        asm volatile("fence.mbarrier_init.release.cluster;\n" ::: "memory");
+        BASALT_NV_ASM_VOLATILE("fence.mbarrier_init.release.cluster;\n" ::: "memory");
         for (int i = 0; i < 4; ++i) {
             mbar_expect(smem_u32(&mbar[3 * i]), CL_N * HIN_W * 4);
             mbar_expect(smem_u32(&mbar[3 * i + 1]), CL_N * 4);

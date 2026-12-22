@@ -63,13 +63,19 @@ void add_ram(MachineReport& r) {
 
 }  // namespace
 
+#if defined(CUDART_VERSION)
+static constexpr int kCudaMajor = CUDART_VERSION / 1000;
+#else
+static constexpr int kCudaMajor = 0;   // the HIP build has no CUDA version
+#endif
+
 MachineReport machine_report() {
     MachineReport r;
     int driver = 0;
     if (cudaDriverGetVersion(&driver) != cudaSuccess) driver = 0;
     r.driver_cuda = driver;
     r.driver_name = driver_version_name();
-    r.findings.push_back(check_driver(driver, r.driver_name, CUDART_VERSION / 1000));
+    r.findings.push_back(check_driver(driver, r.driver_name, kCudaMajor));
     r.findings.back().id = "driver";
     for (const GpuCard& c : visible_gpus(r.cards_known))
         r.cards.push_back({c.smi, c.name, c.cc_major, c.cc_minor, (unsigned long long) (c.vram >> 20)});

@@ -1,6 +1,7 @@
 // src/models/qwen4exp/kernels/tp_sync.cuh - device-side flag, store and load helpers the two-GPU kernels share
 // (tp_allreduce.cu, tp_head.cu).
 #pragma once
+#include "basalt/kernels/nv_asm.hpp"
 #include <cuda_bf16.h>
 #include <cuda_runtime.h>
 #include <cmath>
@@ -14,27 +15,27 @@ constexpr uint64_t kTimeoutNs = 1000000000ULL;
 
 __device__ __forceinline__ uint64_t global_ns() {
     uint64_t t;
-    asm volatile("mov.u64 %0, %%globaltimer;" : "=l"(t));
+    BASALT_NV_ASM_VOLATILE_OR(((t = ::basalt::hip::global_ns())), "mov.u64 %0, %%globaltimer;" : "=l"(t));
     return t;
 }
 
 __device__ __forceinline__ void st_release_sys_u64(uint64_t* ptr, uint64_t val) {
-    asm volatile("st.release.sys.global.u64 [%0], %1;" :: "l"(ptr), "l"(val) : "memory");
+    BASALT_NV_ASM_VOLATILE_OR((::basalt::hip::st_release<uint64_t>(ptr, val)), "st.release.sys.global.u64 [%0], %1;" :: "l"(ptr), "l"(val) : "memory");
 }
 
 __device__ __forceinline__ uint64_t ld_acquire_sys_u64(const uint64_t* ptr) {
     uint64_t val;
-    asm volatile("ld.acquire.sys.global.u64 %0, [%1];" : "=l"(val) : "l"(ptr) : "memory");
+    BASALT_NV_ASM_VOLATILE_OR((::basalt::hip::ld_acquire<uint64_t>(val, ptr)), "ld.acquire.sys.global.u64 %0, [%1];" : "=l"(val) : "l"(ptr) : "memory");
     return val;
 }
 
 __device__ __forceinline__ void st_release_gpu_u64(uint64_t* ptr, uint64_t val) {
-    asm volatile("st.release.gpu.global.u64 [%0], %1;" :: "l"(ptr), "l"(val) : "memory");
+    BASALT_NV_ASM_VOLATILE_OR((::basalt::hip::st_release<uint64_t>(ptr, val)), "st.release.gpu.global.u64 [%0], %1;" :: "l"(ptr), "l"(val) : "memory");
 }
 
 __device__ __forceinline__ uint64_t ld_acquire_gpu_u64(const uint64_t* ptr) {
     uint64_t val;
-    asm volatile("ld.acquire.gpu.global.u64 %0, [%1];" : "=l"(val) : "l"(ptr) : "memory");
+    BASALT_NV_ASM_VOLATILE_OR((::basalt::hip::ld_acquire<uint64_t>(val, ptr)), "ld.acquire.gpu.global.u64 %0, [%1];" : "=l"(val) : "l"(ptr) : "memory");
     return val;
 }
 
@@ -62,36 +63,36 @@ __device__ __forceinline__ void spin_wait_gpu_sig(const uint64_t* sig, uint64_t 
 }
 
 __device__ __forceinline__ void st_wt_v4_f32(float4* ptr, float4 val) {
-    asm volatile("st.global.wt.v4.f32 [%0], {%1, %2, %3, %4};"
+    BASALT_NV_ASM_VOLATILE_OR((::basalt::hip::stn(ptr, val.x, val.y, val.z, val.w)), "st.global.wt.v4.f32 [%0], {%1, %2, %3, %4};"
                  :: "l"(ptr), "f"(val.x), "f"(val.y), "f"(val.z), "f"(val.w) : "memory");
 }
 
 __device__ __forceinline__ void st_wt_v4_u32(uint4* ptr, uint4 val) {
-    asm volatile("st.global.wt.v4.u32 [%0], {%1, %2, %3, %4};"
+    BASALT_NV_ASM_VOLATILE_OR((::basalt::hip::stn(ptr, val.x, val.y, val.z, val.w)), "st.global.wt.v4.u32 [%0], {%1, %2, %3, %4};"
                  :: "l"(ptr), "r"(val.x), "r"(val.y), "r"(val.z), "r"(val.w) : "memory");
 }
 
 __device__ __forceinline__ float4 ld_cg_v4_f32(const float4* ptr) {
     float4 val;
-    asm volatile("ld.global.cg.v4.f32 {%0, %1, %2, %3}, [%4];"
+    BASALT_NV_ASM_VOLATILE_OR((::basalt::hip::ldn(ptr, val.x, val.y, val.z, val.w)), "ld.global.cg.v4.f32 {%0, %1, %2, %3}, [%4];"
                  : "=f"(val.x), "=f"(val.y), "=f"(val.z), "=f"(val.w) : "l"(ptr) : "memory");
     return val;
 }
 
 __device__ __forceinline__ uint4 ld_cg_v4_u32(const uint4* ptr) {
     uint4 val;
-    asm volatile("ld.global.cg.v4.u32 {%0, %1, %2, %3}, [%4];"
+    BASALT_NV_ASM_VOLATILE_OR((::basalt::hip::ldn(ptr, val.x, val.y, val.z, val.w)), "ld.global.cg.v4.u32 {%0, %1, %2, %3}, [%4];"
                  : "=r"(val.x), "=r"(val.y), "=r"(val.z), "=r"(val.w) : "l"(ptr) : "memory");
     return val;
 }
 
 __device__ __forceinline__ void st_wt_u64(uint64_t* ptr, uint64_t val) {
-    asm volatile("st.global.wt.u64 [%0], %1;" :: "l"(ptr), "l"(val) : "memory");
+    BASALT_NV_ASM_VOLATILE_OR(((*(uint64_t*) (ptr) = val)), "st.global.wt.u64 [%0], %1;" :: "l"(ptr), "l"(val) : "memory");
 }
 
 __device__ __forceinline__ uint64_t ld_cg_u64(const uint64_t* ptr) {
     uint64_t val;
-    asm volatile("ld.global.cg.u64 %0, [%1];" : "=l"(val) : "l"(ptr) : "memory");
+    BASALT_NV_ASM_VOLATILE_OR((::basalt::hip::ld<uint64_t>(val, ptr)), "ld.global.cg.u64 %0, [%1];" : "=l"(val) : "l"(ptr) : "memory");
     return val;
 }
 
