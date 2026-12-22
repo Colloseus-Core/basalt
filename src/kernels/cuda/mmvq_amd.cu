@@ -1,4 +1,4 @@
-// src/kernels/cuda/mmvq_amd.cu - miFP4 and Q8_0 matrix x vector products in whole waves of 64 lanes.
+// src/kernels/cuda/mmvq_amd.cu - miFP4, IQ4_XS and Q8_0 matrix x vector products in whole waves of 64 lanes.
 //
 // A lane takes one run of 32 weights: 64 lanes hold a row of 2048 (or four of 512), and each takes several rows, so the
 // activations are loaded once for all of them.  Two things about the card set the shapes:
@@ -17,6 +17,7 @@
 #include <cuda_runtime.h>
 
 #include <algorithm>
+#include <type_traits>
 
 namespace basalt::kernels {
 namespace {
@@ -24,14 +25,35 @@ using namespace basalt::hip;
 
 // 32 weights as stored
 template <int TY> struct Raw;
+// mifp4_scale, bit for bit, in plain integer operations (no faster than its `? :`: tests/hip/fmt_test.cu)
+__device__ __forceinline__ float scale_bits(uint32_t e) {
+    const uint32_t c = e & 0x7fu, b0 = 0u - (c & 1u), b1 = 0u - ((c >> 1) & 1u);
+    const uint32_t f = 0x3f800000u ^ (b0 & (0x3f800000u ^ 0x3f9837f0u)) ^ (b1 & (0x3f800000u ^ 0x3fb504f3u)) ^
+                       (b0 & b1 & (0x3f800000u ^ 0x3f9837f0u ^ 0x3fb504f3u ^ 0x3fd744fdu));
+    const uint32_t v = (f + (((c >> 2) - 24u) << 23)) | ((e & 0x80u) << 24);
+    return c == 0u ? 0.0f : __uint_as_float(v);
+}
 template <> struct Raw<145> {
     static constexpr size_t row_bytes(int n) { return (size_t) n / 256 * 136; }
     uint4 q;
-    uint8_t e;
+    uint32_t e;
     __device__ __forceinline__ void load(const uint8_t* row, int b) {
         const uint8_t* p = row + (b >> 3) * 136;
         q = *reinterpret_cast<const uint4*>(p + 8 + 16 * (b & 7));
         e = p[b & 7];
+    }
+};
+// IQ4_XS: the same codes; the scale is the block's f16 times a 6-bit factor, its bits in two of the header's fields
+template <> struct Raw<23> {
+    static constexpr size_t row_bytes(int n) { return (size_t) n / 256 * 136; }
+    uint4 q;
+    uint2 h;
+    int g;
+    __device__ __forceinline__ void load(const uint8_t* row, int b) {
+        const uint8_t* p = row + (b >> 3) * 136;
+        q = *reinterpret_cast<const uint4*>(p + 8 + 16 * (b & 7));
+        h = *reinterpret_cast<const uint2*>(p);
+        g = b & 7;
     }
 };
 template <> struct Raw<8> {
@@ -56,14 +78,22 @@ struct Run {
     float d;
     __device__ __forceinline__ Run() {}
     __device__ __forceinline__ explicit Run(const Raw<145>& r) {
-        const uint32_t q[4] = {r.q.x, r.q.y, r.q.z, r.q.w};
+        codes(r.q);
+        d = scale_bits(r.e);
+    }
+    __device__ __forceinline__ explicit Run(const Raw<23>& r) {
+        codes(r.q);
+        const uint32_t ls = ((r.h.y >> (4 * r.g)) & 15u) | (((r.h.x >> (16 + 2 * r.g)) & 3u) << 4);
+        d = __half2float(__ushort_as_half((uint16_t) r.h.x)) * (float) ((int) ls - 32);
+    }
+    __device__ __forceinline__ void codes(const uint4& c) {
+        const uint32_t q[4] = {c.x, c.y, c.z, c.w};
 #pragma unroll
         for (int j = 0; j < 4; ++j) {
             const int2 v = iq4nl_lookup(q[j]);
             w[j] = (uint32_t) v.x;
             w[4 + j] = (uint32_t) v.y;
         }
-        d = mifp4_scale(r.e);
     }
     __device__ __forceinline__ explicit Run(const Raw<8>& r) {
         const uint32_t q[9] = {r.a.x, r.a.y, r.a.z, r.a.w, r.b4.x, r.b4.y, r.b4.z, r.b4.w, r.c};
@@ -215,6 +245,7 @@ constexpr int EH = 2048, EF = 512, GU_WAVES = 8;
 
 // A block takes 32 gate rows and the 32 up rows beside them, 4 + 4 a wave, for a group's entries one after the other, and
 // writes silu(gate) * up as one q8_1 block.
+template <int TY>
 __global__ void __launch_bounds__(64 * GU_WAVES) expert_gu_amd_kernel(const unsigned long long* __restrict__ grp_ptr,
                                                                       const int32_t* __restrict__ grp_start, const int32_t* __restrict__ n_groups,
                                                                       const int32_t* __restrict__ ent_tok, const uint8_t* __restrict__ x,
@@ -223,15 +254,15 @@ __global__ void __launch_bounds__(64 * GU_WAVES) expert_gu_amd_kernel(const unsi
     __shared__ float red[GU_WAVES][2 * R];
     const int id = threadIdx.x, wave = id >> 6, lane = id & 63, r0 = (int) blockIdx.x * 32, ng = *n_groups;
     for (int g = blockIdx.y; g < ng; g += gridDim.y) {
-        const uint8_t* p = (const uint8_t*) grp_ptr[g] + (size_t) (r0 + wave * R) * Raw<145>::row_bytes(EH);
+        const uint8_t* p = (const uint8_t*) grp_ptr[g] + (size_t) (r0 + wave * R) * Raw<TY>::row_bytes(EH);
         const int e0 = grp_start[g], e1 = grp_start[g + 1];
-        Raw<145> raw[2 * R];
+        Raw<TY> raw[2 * R];
         Act a;
         a.load(x + (size_t) ent_tok[e0] * (EH / 32 * 36), lane);
 #pragma unroll
         for (int m = 0; m < R; ++m) {
-            raw[m].load(p + m * Raw<145>::row_bytes(EH), lane);
-            raw[R + m].load(p + up_off + m * Raw<145>::row_bytes(EH), lane);
+            raw[m].load(p + m * Raw<TY>::row_bytes(EH), lane);
+            raw[R + m].load(p + up_off + m * Raw<TY>::row_bytes(EH), lane);
         }
         Run r[2 * R];
 #pragma unroll
@@ -266,6 +297,7 @@ __global__ void __launch_bounds__(64 * GU_WAVES) expert_gu_amd_kernel(const unsi
 }
 
 // 32 down rows a wave (four of 512 side by side, 8 deep)
+template <int TY>
 __global__ void __launch_bounds__(64 * WAVES) expert_down_amd_kernel(const unsigned long long* __restrict__ grp_ptr,
                                                                      const int32_t* __restrict__ grp_start, const int32_t* __restrict__ n_groups,
                                                                      const int32_t* __restrict__ ent_dst, const uint8_t* __restrict__ hq,
@@ -274,13 +306,13 @@ __global__ void __launch_bounds__(64 * WAVES) expert_down_amd_kernel(const unsig
     const int id = threadIdx.x, lane = id & 63, r0 = ((int) blockIdx.x * WAVES + (id >> 6)) * M * SUB, sub = lane / LPR, b0 = lane % LPR;
     const int ng = *n_groups;
     for (int g = blockIdx.y; g < ng; g += gridDim.y) {
-        const uint8_t* p = (const uint8_t*) grp_ptr[g] + down_off + (size_t) (r0 + sub) * Raw<145>::row_bytes(EF);
+        const uint8_t* p = (const uint8_t*) grp_ptr[g] + down_off + (size_t) (r0 + sub) * Raw<TY>::row_bytes(EF);
         const int e0 = grp_start[g], e1 = grp_start[g + 1];
-        Raw<145> raw[M];
+        Raw<TY> raw[M];
         Act a;
         a.load(hq + (size_t) e0 * (EF / 32 * 36), b0);
 #pragma unroll
-        for (int m = 0; m < M; ++m) raw[m].load(p + m * SUB * Raw<145>::row_bytes(EF), b0);
+        for (int m = 0; m < M; ++m) raw[m].load(p + m * SUB * Raw<TY>::row_bytes(EF), b0);
         Run r[M];
 #pragma unroll
         for (int m = 0; m < M; ++m) r[m] = Run(raw[m]);
@@ -307,6 +339,7 @@ void mmvq_amd_set(bool on) { g_on = on; }
 bool mmvq_amd(int type, const void* w, const void* x, float* y, int n_in, int n_out, int ncols, void* stream) {
     if (!mmvq_amd_on() || n_out > 16384 || ncols < 1) return false;
     if (type == 145) return launch_shape<145>(w, x, y, n_in, n_out, ncols, (cudaStream_t) stream);
+    if (type == 23) return launch_shape<23>(w, x, y, n_in, n_out, ncols, (cudaStream_t) stream);
     if (type == 8 && ncols == 1 && n_in != 512) return false;   // the portable kernel is faster there
     if (type == 8) return launch_shape<8>(w, x, y, n_in, n_out, ncols, (cudaStream_t) stream);
     return false;
@@ -332,15 +365,20 @@ bool mmvf_amd(const float* x, int64_t ldx, const uint16_t* w0, float* y0, int64_
 }
 
 bool experts_amd_supported(const NativeExpertLayout& L) {
-    return mmvq_amd_on() && L.gu_type == 145 && L.d_type == 145 && L.up_type == 145 && L.n_embd == EH && L.n_ff == EF && !L.gelu &&
+    return mmvq_amd_on() && (L.gu_type == 145 || L.gu_type == 23) && L.d_type == L.gu_type && L.up_type == L.gu_type && L.n_embd == EH && L.n_ff == EF && !L.gelu &&
            L.swiglu_limit == 0.0f && L.gate_softcap == 0.0f && L.up_softcap == 0.0f && L.relu2_cap == 0.0f;
 }
 void experts_amd(const NativeExpertLayout& L, const unsigned long long* grp_ptr, const int32_t* grp_start, const int32_t* n_groups,
                  const int32_t* ent_dst, const int32_t* ent_tok, int64_t grid_groups, const void* x, void* hq, float* out, void* stream) {
     cudaStream_t s = (cudaStream_t) stream;
     const unsigned gy = (unsigned) grid_groups;
-    expert_gu_amd_kernel<<<dim3(EF / 32, gy), 64 * GU_WAVES, 0, s>>>(grp_ptr, grp_start, n_groups, ent_tok, (const uint8_t*) x, L.up_off, (uint8_t*) hq);
-    expert_down_amd_kernel<<<dim3(EH / 128, gy), 64 * WAVES, 0, s>>>(grp_ptr, grp_start, n_groups, ent_dst, (const uint8_t*) hq, L.down_off, out);
+    const auto run = [&](auto ty) {
+        constexpr int TY = decltype(ty)::value;
+        expert_gu_amd_kernel<TY><<<dim3(EF / 32, gy), 64 * GU_WAVES, 0, s>>>(grp_ptr, grp_start, n_groups, ent_tok, (const uint8_t*) x, L.up_off, (uint8_t*) hq);
+        expert_down_amd_kernel<TY><<<dim3(EH / 128, gy), 64 * WAVES, 0, s>>>(grp_ptr, grp_start, n_groups, ent_dst, (const uint8_t*) hq, L.down_off, out);
+    };
+    if (L.gu_type == 23) run(std::integral_constant<int, 23>{});
+    else run(std::integral_constant<int, 145>{});
 }
 }  // namespace basalt::kernels
 #endif
