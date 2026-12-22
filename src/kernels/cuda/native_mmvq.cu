@@ -23,6 +23,7 @@
 // OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 // SOFTWARE.
 
+#include "mmvq_amd.hpp"
 #include "basalt/kernels/native_mmvq.hpp"
 #include "basalt/kernels/bf16_bits.hpp"
 #include "basalt/kernels/bf16_gemv.hpp"
@@ -247,6 +248,9 @@ void native_mifp4_mmvq(const void* weights, const void* x_q8_1, float* y,
     validate_pointer(x_q8_1);
     validate_pointer(y);
     validate_stream(stream);
+#if defined(BASALT_HIP)
+    if (mmvq_amd(145, weights, x_q8_1, y, n_in, n_out, ncols, stream)) { launch_check(); return; }
+#endif
     if (ncols > 1) {
         launch_multi<MiFP4Traits>(weights, x_q8_1, y, n_in, n_out, ncols, stream);
         launch_check();
@@ -392,6 +396,9 @@ void native_q5_0_mmvq(const void* weights, const void* x_q8_1, float* y,
 
 void native_q8_0_mmvq(const void* weights, const void* x_q8_1, float* y,
                        int n_in, int n_out, int ncols, void* stream) {
+#if defined(BASALT_HIP)
+    if (mmvq_amd(8, weights, x_q8_1, y, n_in, n_out, ncols, stream)) { launch_check(); return; }
+#endif
     small_mmvq<Q80Block, 8>(weights, x_q8_1, y, n_in, n_out, ncols, stream);
 }
 
@@ -444,6 +451,9 @@ void native_q8_0_mmvq_segments(const void* weights, const Q80Segments& seg, int 
         if (i == 0) mma = m;
         else if (m != mma) return separate();
     }
+#if defined(BASALT_HIP)
+    if (ncols >= 4 && mmvq_amd_on() && (n_in == 512 || n_in == 2048 || n_in == 4096)) return separate();
+#endif
     if (n_in / 32 < BPI || (ncols > 1 && !g_multi_exact)) return separate();
     const int rows_a_block = mma ? 16 : 1;
     SegArgs a{};

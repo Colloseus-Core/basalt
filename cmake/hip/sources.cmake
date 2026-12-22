@@ -24,6 +24,7 @@ set(HIP_KERNELS
   src/kernels/cuda/moe_tile.cu
   src/kernels/cuda/mx_screen.cu
   src/kernels/cuda/native_bf16.cu
+  src/kernels/cuda/mmvq_amd.cu
   src/kernels/cuda/native_mmvq.cu
   src/kernels/cuda/native_mmvq_mx.cu
   src/kernels/cuda/native_mmvq_wide_kquant.cu

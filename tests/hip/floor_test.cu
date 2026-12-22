@@ -32,6 +32,9 @@ int main() {
     us("vide, args 3 Ko", [&] { k_empty<3000><<<1, 64>>>(c); });
     us("vide, 256 groupes de 64", [&] { k_empty<16><<<256, 64>>>(a); });
     us("vide, 2048 groupes de 64", [&] { k_empty<16><<<2048, 64>>>(a); });
+    us("vide, 512 groupes de 256 (2048 vagues)", [&] { k_empty<16><<<512, 256>>>(a); });
+    us("vide, 4096 groupes de 64", [&] { k_empty<16><<<4096, 64>>>(a); });
+    us("vide, 1024 groupes de 256", [&] { k_empty<16><<<1024, 256>>>(a); });
     us("vide, 52 groupes de 256", [&] { k_empty<16><<<52, 256>>>(a); });
     us("1 lecture + 1 ecriture, 240 groupes", [&] { k_one<16><<<240, 64>>>(a); });
     us("1 lecture + barriere, 52x256", [&] { k_barrier<<<52, 256>>>(a); });

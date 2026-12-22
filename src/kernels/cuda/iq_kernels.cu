@@ -4,6 +4,7 @@
 // (ggml/src/ggml-cuda/vecdotq.cuh, dequantize.cuh, quantize.cu at llama.cpp commit
 // 3cf03257f219afbe7334045ff7c6a06ac68c627d; MIT, Copyright (c) 2023-2026 The ggml authors, see
 // THIRD_PARTY_LICENSES).  The block structs and codebook grids are basalt/ggml/ggml_common.h.
+#include "mmvq_amd.hpp"
 #include "basalt/kernels/iq_kernels.hpp"
 #include "basalt/kernels/exl3_kernels.hpp"
 #include "basalt/kernels/cpu/exl3_cpu.hpp"
@@ -527,6 +528,13 @@ void grouped_impl(const NativeExpertLayout& L, const unsigned long long* grp_ptr
                               (cap_groups >= 4 || cap_entries >= 4 * cap_groups);
     int64_t gy = (v1 || grid_groups <= 0 || grid_groups > cap_groups) ? cap_groups : grid_groups;
     if (chain && grid_groups <= 0 && g_dec_gy > 0 && gy > g_dec_gy) gy = g_dec_gy;
+#if defined(BASALT_HIP)
+    if (ACT == Act::Plain && !v1 && !g_old_kernels && g_exp_phase == 0 && experts_amd_supported(L)) {
+        experts_amd(L, grp_ptr, grp_start, n_groups, ent_dst, ent_tok, gy, x_q8_1, hq, out, stream);
+        check("native_expert_grouped/amd");
+        return;
+    }
+#endif
     // a gateless expert's up rows run through the gate/up kernels as two halves: rows [0, n_ff / 2) as the "gate", the
     // rest as the "up"
     NativeExpertLayout Lh = L;
