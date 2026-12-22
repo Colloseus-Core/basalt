@@ -49,6 +49,19 @@ void MtpDrafter::record_hidden(const float* R, int T, uint8_t* xq, cudaStream_t 
 }
 
 // The layer for T rows.  full = false stops after the K/V append (the prompt only needs the cache).
+void MtpDrafter::run_experts(const float* mixed, int64_t rows, cudaStream_t cs) {
+    using namespace basalt::kernels;
+    const int64_t K = ss_->k, n = rows * K, N = g_->n_embd;
+    moe_group_resident(ids_, (int) n, (int) K, experts_, (int64_t) expert_blob_, grp_ptr_, grp_start_, grp_counts_, hit_dst_, hit_slot_, cs);
+    if (expert_layout_.gu_type >= 0) {
+        native_quantize_q8_1(mixed, hit_xq_, (int) N, (int) rows, cs);
+        native_expert_grouped(expert_layout_, grp_ptr_, grp_start_, grp_counts_, hit_dst_, hit_slot_, n, n, hit_xq_, hit_scratch_, parts_, cs);
+        return;
+    }
+    quantize_q8_0_scaled(mixed, hit_xq_, hit_xs_, rows * N, cs);
+    moe_grouped_s2(grp_ptr_, grp_start_, grp_counts_, hit_dst_, hit_slot_, n, n, hit_xq_, hit_xs_, hit_scratch_, parts_, cs);
+}
+
 bool MtpDrafter::record_forward(int T, int step_row0, cudaStream_t cs, std::string& err, bool reuse_row) {
     using namespace basalt::kernels;
     const ModelGeometry& g = *g_;
@@ -263,11 +276,7 @@ bool MtpDrafter::record_forward(int T, int step_row0, cudaStream_t cs, std::stri
             else   // the generic top-k kernel for any other expert and pick count, or unrenormalised weights
                 router_top10(logits_ + t * g.n_expert, 1, (int) g.n_expert, (int) K, ids_ + t * K, w_ + t * K, cs, g.norm_topk);
         }
-        moe_group_resident(ids_, (int) (T * K), (int) K, experts_, (int64_t) basalt::kernels::cpu::q2_blob_bytes(g.n_embd, g.n_ff), grp_ptr_,
-                           grp_start_, grp_counts_, hit_dst_, hit_slot_, cs);
-        quantize_q8_0_scaled(mixed_, hit_xq_, hit_xs_, (int64_t) T * N, cs);
-        moe_grouped_s2(grp_ptr_, grp_start_, grp_counts_, hit_dst_, hit_slot_, (int64_t) T * K, (int64_t) T * K, hit_xq_,
-                       hit_xs_, hit_scratch_, parts_, cs);
+        run_experts(mixed_, T, cs);
         NativeSharedWeights nsw;
         nsw.gate_type = GGML_Q8_0; nsw.gate_data = q8("mlp.shared_expert.gate_proj.weight");
         nsw.up_type = GGML_Q8_0; nsw.up_data = q8("mlp.shared_expert.up_proj.weight");

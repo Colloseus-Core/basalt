@@ -18,6 +18,7 @@
 //   * all 512 routed experts live in VRAM (708 MB) and run through the grouped hit kernels.
 #pragma once
 
+#include "basalt/kernels/iq_kernels.hpp"
 #include "basalt/models/qwen4exp/decode/layer.hpp"
 #include "basalt/models/qwen4exp/decode/kv_arena.hpp"
 #include "basalt/models/qwen4exp/decode/native_head.hpp"
@@ -51,11 +52,13 @@ constexpr int kMtpChainMax = 16;
 /// The drafter's files: the `mtp/...` sections of a .basalt.
 struct MtpFiles {
     FileRange dense, index, experts, draft_vocab;   ///< dense, dense.index, experts, draft_vocab (optional)
+    FileRange experts_layout;   ///< experts.layout: experts in a GGUF row format (the GGUF's own next-n block); none: Q2_0 blobs
     static MtpFiles from(const ModelSources& s) {
         MtpFiles f;
         f.dense = s.mtp_dense;
         f.index = s.mtp_dense_index;
         f.experts = s.mtp_experts;
+        f.experts_layout = s.mtp_experts_layout;
         f.draft_vocab = s.mtp_draft_vocab;
         return f;
     }
@@ -448,6 +451,13 @@ private:
     uint8_t* dense_ = nullptr;
     uint64_t dense_bytes_ = 0;
     uint8_t* experts_ = nullptr;
+    basalt::kernels::NativeExpertLayout expert_layout_;   ///< the experts' row format (gu_type -1: Q2_0 blobs)
+    uint64_t expert_blob_ = 0;                             ///< bytes of one expert
+    /// The experts' format and bytes each, from experts.layout (absent: Q2_0). False: a format the kernels do not read.
+    static bool expert_format(const MtpFiles& files, const ModelGeometry& g, basalt::kernels::NativeExpertLayout& L, uint64_t& blob,
+                              std::string& err);
+    /// The routed experts of `rows` rows (`mixed`, N floats each) whose picks are in ids_, into parts_.
+    void run_experts(const float* mixed, int64_t rows, cudaStream_t cs);
     void* state_arena_ = nullptr;
     QsaState st_;
     void* arena_ = nullptr;

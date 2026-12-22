@@ -12,6 +12,20 @@ bool MtpDrafter::prewarm(std::string& err) {
     const OnDevice on_device(device_);
     // the chain's steps, as in draft_rows: bounded by the window's rows, the caller's ask, and kMtpChainMax - 1
     const int max_steps = std::min(std::min(max_t_ - 1, max_drafts_), kMtpChainMax - 1);
+#if defined(BASALT_HIP)
+    // HIP graphs have no conditional node: one graph per step, as when their capture fails, all captured now
+    cond_off_ = true;
+    if (max_steps < 1) return true;
+    const int kept = tier_;
+    bool made = true;
+    for (int tier = 0; made && tier < (tier2_.empty() ? 1 : 2); ++tier) {
+        tier_ = tier2_.empty() ? kept : tier;
+        for (int T = 1; made && T <= std::min(max_t_, basalt::kernels::kVerifySegMaxT); ++T) made = capture_round(T, err);
+        for (int j = 1; made && j < max_steps; ++j) made = capture_step(j, err);
+    }
+    tier_ = kept;
+    return made;
+#endif
     if (cond_off_ || max_steps < 2) return true;
     const int saved = tier_;
     bool ok = true;
@@ -27,8 +41,10 @@ bool MtpDrafter::prewarm(std::string& err) {
 }
 
 #if defined(BASALT_HIP)
-// HIP graphs have no conditional node: one graph per step, as when the capture fails
-bool MtpDrafter::capture_cond(int, int) { return false; }
+bool MtpDrafter::capture_cond(int, int) {
+    cond_off_ = true;
+    return false;
+}
 #else
 bool MtpDrafter::capture_cond(int T, int steps) {
     cudaGraphExec_t& exec = cond_exec_[tier_][T];

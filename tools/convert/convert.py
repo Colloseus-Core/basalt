@@ -342,6 +342,8 @@ def convert(a) -> None:
             # a dense model (no routed experts, qwen4exp's n_expert 0) has no experts section
             experts = S.Experts(model) if any(n.endswith("_exps.weight") for n in model.where) else None
         mtp = S.Mtp(a.mtp_source, a.mtp_dense) if a.mtp_source else None
+        if mtp is None and base is None and getattr(model, "nextn", None):
+            mtp = S.GgufMtp(model)
         n_vocab = len(kv.get("tokenizer.ggml.tokens") or []) or None
         draft_vocab = S.draft_vocab_bytes(a.draft_vocab, n_vocab) if a.draft_vocab else None
         if base is not None:
@@ -466,6 +468,8 @@ def convert(a) -> None:
                             job.chunks("mtp/experts", mtp.expert_chunks(pool), mtp.expert_bytes)
                     else:
                         job.chunks("mtp/experts", mtp.expert_chunks(), mtp.expert_bytes)
+                if isinstance(mtp, S.GgufMtp):
+                    job.bytes("mtp/experts.layout", mtp.expert_layout())
                 if draft_vocab is not None:
                     job.bytes("mtp/draft_vocab", draft_vocab)
             if arch.side_sections:
@@ -499,7 +503,7 @@ def convert(a) -> None:
                 "license": arch.license(kv),
                 **arch.meta_extra(kv, {n: t for n, _, _, _, t in tensors}, own),
                 "mtp": base_meta.get("mtp") if base is not None else None if mtp is None else {"source_sha256": mtp.source_sha256(),
-                                                  "expert_format": "q2_0", "draft_vocab": draft_vocab is not None,
+                                                  "expert_format": getattr(mtp, "types", "q2_0"), "draft_vocab": draft_vocab is not None,
                                                   "dense": ({"tuning": "self_distilled", "sha256": mtp.tuned_sha256}
                                                             if mtp.tuned else {"tuning": None})},
                 "vision": base_meta.get("vision") if base is not None else None if not vision else {"mmproj": "vision/mmproj", "mmproj_bytes": mmproj.stat().st_size,

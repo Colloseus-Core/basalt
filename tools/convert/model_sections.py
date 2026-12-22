@@ -558,6 +558,113 @@ class Mtp:
             yield _mtp_expert_job(j)
 
 
+# the GGUF's next-n block -> the drafter's names; "hc": a hyper-connection matrix (BF16, from which `hc8` takes its copies)
+NEXTN_MAP = {
+    "nextn.enorm.weight": ("pre_fc_norm_embedding.weight", "f32"),
+    "nextn.hnorm.weight": ("pre_fc_norm_hidden.weight", "f32"),
+    "nextn.hc_head_norm.weight": ("hyper_connection_mixer.hc_norm.weight", "f32"),
+    "nextn.hc_head_down.weight": ("hyper_connection_mixer.input_mix_weight_down.weight", "bf16"),
+    "nextn.hc_head_up.weight": ("hyper_connection_mixer.input_mix_weight_up.weight", "bf16"),
+    "attn_q_norm.weight": ("self_attn.q_norm.weight", "f32"),
+    "attn_k_norm.weight": ("self_attn.k_norm.weight", "f32"),
+    "attn_q.weight": ("self_attn.q_proj.weight", "q8_0"),
+    "attn_k.weight": ("self_attn.k_proj.weight", "q8_0"),
+    "attn_v.weight": ("self_attn.v_proj.weight", "q8_0"),
+    "attn_output.weight": ("self_attn.o_proj.weight", "q8_0"),
+    "ffn_gate_inp.weight": ("mlp.gate.weight", "bf16"),
+    "ffn_gate_inp_shexp.weight": ("mlp.shared_expert_gate.weight", "bf16"),
+    "ffn_gate_shexp.weight": ("mlp.shared_expert.gate_proj.weight", "q8_0"),
+    "ffn_up_shexp.weight": ("mlp.shared_expert.up_proj.weight", "q8_0"),
+    "ffn_down_shexp.weight": ("mlp.shared_expert.down_proj.weight", "q8_0"),
+    **{f"hc_{g}_{w}.weight": (f"{m}_hyper_connection.{t}.weight", k) for g, m in (("attn", "attn"), ("ffn", "mlp"))
+       for w, t, k in (("norm", "hc_norm", "f32"), ("down", "input_mix_weight_down", "bf16"),
+                       ("up", "input_mix_weight_up", "bf16"), ("inject", "block_inject_weight", "bf16"))},
+}
+NEXTN_EH = "nextn.eh_proj.weight"      # rows [embedding half | hidden half]: fc_embedding and fc_hidden
+
+
+class GgufMtp:
+    """The draft layer's sections from the GGUF's own next-n block (`model.nextn`: name inside the block -> its tensor), with
+        the interface of `Mtp`. The experts keep the GGUF's row format, named in `experts.layout`."""
+    tuned = None
+
+    def __init__(self, model):
+        self.model, self.t = model, model.nextn
+        need = [*NEXTN_MAP, NEXTN_EH, *(f"ffn_{r}_exps.weight" for r in ROLES)]
+        missing = [n for n in need if n not in self.t]
+        if missing:
+            raise ConvertError("the GGUF's next-n block has no " + ", ".join(missing[:6]))
+        ts = [self.t[f"ffn_{r}_exps.weight"][1] for r in ROLES]
+        self.ne = int(ts[0].shape[2])
+        if any(len(t.shape) != 3 or int(t.shape[2]) != self.ne for t in ts):
+            raise ConvertError("the next-n block's expert tensors disagree on the expert count")
+        self.types = [t.type_id for t in ts]
+        self.blob = sum(t.expected_bytes() // self.ne for t in ts)
+        self.dense_lines: list[str] = []
+
+    def _raw(self, name):
+        g, t, p = self.t[name]
+        a = g.data_start + t.offset
+        return np.memmap(p, dtype=np.uint8, mode="r")[a:a + t.expected_bytes()]
+
+    def source_sha256(self) -> str:
+        h = hashlib.sha256()
+        for n in sorted(self.t):
+            h.update(n.encode())
+            h.update(self._raw(n))
+        return h.hexdigest()
+
+    def _tensors(self):
+        eh, t = self._raw(NEXTN_EH), self.t[NEXTN_EH][1]
+        n = int(t.shape[1])
+        if t.type_name != "Q8_0" or int(t.shape[0]) != 2 * n:
+            raise ConvertError(f"{NEXTN_EH} is {t.type_name} {list(t.shape)}, not Q8_0 rows of two halves")
+        halves = eh.reshape(n, 2, -1)
+        yield "fc_embedding.weight", "q8_0", n, n, halves[:, 0].tobytes()
+        yield "fc_hidden.weight", "q8_0", n, n, halves[:, 1].tobytes()
+        for src, (name, kind) in NEXTN_MAP.items():
+            t, raw = self.t[src][1], self._raw(src)
+            cols = int(t.shape[0])
+            rows = math.prod(int(d) for d in t.shape[1:]) if len(t.shape) > 1 else 1
+            if kind == "f32":      # a norm's gammas, one row
+                yield name, kind, 1, rows * cols, _dequantize(raw, t.type_name).astype("<f4").tobytes()
+            elif kind == "bf16":
+                yield name, kind, rows, cols, raw.tobytes() if t.type_name == "BF16" else bf16_bytes(raw, t.type_name)
+            elif t.type_name == "Q8_0":
+                yield name, kind, rows, cols, raw.tobytes()
+            else:
+                raise ConvertError(f"the next-n block's {src} is {t.type_name}; the drafter reads Q8_0")
+
+    def dense_chunks(self):
+        off = 0
+        for name, kind, rows, cols, raw in sorted(self._tensors()):
+            pad = (-off) % 256
+            if pad:
+                yield b"\0" * pad
+                off += pad
+            yield raw
+            self.dense_lines.append(f"{name} {kind} {rows} {cols} {off} {len(raw)}")
+            off += len(raw)
+
+    def dense_index(self) -> bytes:
+        return ("\n".join(self.dense_lines) + "\n").encode("utf-8")
+
+    @property
+    def expert_bytes(self) -> int:
+        return self.ne * self.blob
+
+    def expert_layout(self) -> bytes:
+        gu, up, down = self.types
+        return (f"# draft experts: layer gu_type d_type offset blob_bytes up_type (n_expert {self.ne}, total {self.expert_bytes})\n"
+                f"0 {gu} {down} 0 {self.blob} {up}\n").encode("utf-8")
+
+    def expert_chunks(self, pool=None, group: int = 32):
+        """Each expert is [gate | up | down], as in the main experts section."""
+        parts = [self._raw(f"ffn_{r}_exps.weight").reshape(self.ne, -1) for r in ROLES]
+        for s in range(0, self.ne, group):
+            yield np.concatenate([a[s:s + group] for a in parts], axis=1).tobytes()
+
+
 def draft_vocab_bytes(path, n_vocab: int | None = None) -> bytes:
     """A draft vocabulary file: int32 token ids, none outside the vocabulary."""
     data = pathlib.Path(path).read_bytes()
